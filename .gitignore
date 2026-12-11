@@ -1,0 +1,33 @@
+# Build artifacts
+/target/
+**/*.rs.bk
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Raw/processed datasets (retain only small permitted test fixtures & manifests)
+/data/raw/
+/data/processed/
+
+# Raw logs, traces, and large benchmark outputs (retain small summary manifests)
+/artifacts/raw/
+/artifacts/*.log
+/artifacts/*.csv
+/artifacts/*.json
+!/artifacts/README.md
+
+# Runtime database files
+/demo-db/
+*.wal
+*.sst
+LOCK
+MANIFEST
+tmp.*
+
+# Environment
+.env
+.env.*
+!.env.example

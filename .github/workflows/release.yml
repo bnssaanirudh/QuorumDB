@@ -1,0 +1,34 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    name: Build Release Archive
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --all-features --locked
+      - run: cargo build --release --workspace --locked
+      - name: Package binary and checksums
+        run: |
+          mkdir -p dist
+          cp target/release/quorum dist/
+          cp README.md LICENSE CHANGELOG.md dist/
+          tar -czf "quorumdb-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" -C dist .
+          sha256sum "quorumdb-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" > "quorumdb-${GITHUB_REF_NAME}-linux-x86_64.tar.gz.sha256"
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            quorumdb-*.tar.gz
+            quorumdb-*.tar.gz.sha256

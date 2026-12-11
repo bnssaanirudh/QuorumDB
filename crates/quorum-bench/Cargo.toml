@@ -1,0 +1,14 @@
+[package]
+name = "quorum-bench"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Replay and comparative benchmark harness for QuorumDB Phase 1"
+
+[dependencies]
+clap.workspace = true
+crc32c.workspace = true
+quorum-core = { path = "../quorum-core" }
+serde.workspace = true
+serde_json.workspace = true

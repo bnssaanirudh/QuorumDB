@@ -1,0 +1,71 @@
+{
+  "baseline_note": "No external RocksDB adapter installed in this environment; BTreeMap oracle used solely for correctness verification, not as a speed claim.",
+  "config": {
+    "dist": "uniform",
+    "key_bytes": 18,
+    "mix": "rw50_50",
+    "ops": 10000,
+    "records": 10000,
+    "reps": 3,
+    "seed": 42,
+    "sync_mode": "per_write_sync_all",
+    "val_bytes": 1024
+  },
+  "gate": "M5",
+  "repetitions": [
+    {
+      "disk_bytes": 14951222,
+      "elapsed_sec": 0.032759807,
+      "flush_ms": 3.517737,
+      "live_logical_bytes": 10420000,
+      "ops_per_sec": 305252.10359145276,
+      "p50_us": 2,
+      "p95_us": 4,
+      "p99_us": 6,
+      "peak_rss_kib": 26496,
+      "reads": 4955,
+      "rep": 0,
+      "run_kind": "cold",
+      "sstable_bytes": 14950951,
+      "storage_amplification": 1.4348581573896353,
+      "wal_bytes": 0,
+      "writes": 5045
+    },
+    {
+      "disk_bytes": 14941577,
+      "elapsed_sec": 0.031120539,
+      "flush_ms": 3.128325,
+      "live_logical_bytes": 10420000,
+      "ops_per_sec": 321331.19545262377,
+      "p50_us": 2,
+      "p95_us": 4,
+      "p99_us": 6,
+      "peak_rss_kib": 26496,
+      "reads": 5006,
+      "rep": 1,
+      "run_kind": "warm",
+      "sstable_bytes": 14941306,
+      "storage_amplification": 1.4339325335892514,
+      "wal_bytes": 0,
+      "writes": 4994
+    },
+    {
+      "disk_bytes": 15012307,
+      "elapsed_sec": 0.030160527,
+      "flush_ms": 3.459543,
+      "live_logical_bytes": 10420000,
+      "ops_per_sec": 331559.1932461923,
+      "p50_us": 2,
+      "p95_us": 4,
+      "p99_us": 6,
+      "peak_rss_kib": 26496,
+      "reads": 4910,
+      "rep": 2,
+      "run_kind": "warm",
+      "sstable_bytes": 15012036,
+      "storage_amplification": 1.4407204414587331,
+      "wal_bytes": 0,
+      "writes": 5090
+    }
+  ]
+}
