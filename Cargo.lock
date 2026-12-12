@@ -420,7 +420,7 @@ checksum = "a1d01941d82fa2ab50be1e79e6714289dd7cde78eba4c074bc5a4374f650dfe0"
 
 [[package]]
 name = "quorum-bench"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "crc32c",
@@ -431,7 +431,7 @@ dependencies = [
 
 [[package]]
 name = "quorum-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "quorum-core",
@@ -443,7 +443,7 @@ dependencies = [
 
 [[package]]
 name = "quorum-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crc32c",
  "fs2",
@@ -457,7 +457,7 @@ dependencies = [
 
 [[package]]
 name = "quorum-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "crc32c",
@@ -471,7 +471,7 @@ dependencies = [
 
 [[package]]
 name = "quorum-sim"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "crc32c",

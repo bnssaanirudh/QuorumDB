@@ -22,9 +22,11 @@ jobs:
       - run: cargo build --release --workspace --locked
       - name: Package binary and checksums
         run: |
-          mkdir -p dist
-          cp target/release/quorum dist/
+          mkdir -p dist/bin dist/sdk/python/quorumdb dist/docs
+          cp target/release/quorum target/release/quorum-bench target/release/quorum-server target/release/quorum-sim dist/bin/
+          cp sdk/python/quorumdb/__init__.py dist/sdk/python/quorumdb/
           cp README.md LICENSE CHANGELOG.md dist/
+          cp docs/release-report.md dist/docs/
           tar -czf "quorumdb-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" -C dist .
           sha256sum "quorumdb-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" > "quorumdb-${GITHUB_REF_NAME}-linux-x86_64.tar.gz.sha256"
       - uses: softprops/action-gh-release@v2

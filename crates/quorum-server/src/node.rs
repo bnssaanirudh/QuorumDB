@@ -22,6 +22,8 @@ const MAX_ACTIVE_METRICS_THREADS: usize = 64;
 const MAX_CACHED_OUTCOMES: usize = 4096;
 const MAX_CACHED_READ_BARRIERS: usize = 4096;
 
+type PeerPool = Arc<HashMap<NodeId, Mutex<Option<TcpStream>>>>;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 enum ReplicatedCommand {
     Batch {
@@ -130,6 +132,12 @@ pub fn start_node(cfg: ServerConfig) -> Result<ServerHandle, String> {
     let stop = Arc::new(AtomicBool::new(false));
     let active_clients = Arc::new(AtomicUsize::new(0));
     let active_metrics = Arc::new(AtomicUsize::new(0));
+    let peer_pool: PeerPool = Arc::new(
+        cfg.peers
+            .keys()
+            .map(|&pid| (pid, Mutex::new(None)))
+            .collect(),
+    );
     let mut threads = Vec::new();
 
     // Tick thread driving Raft elections & heartbeats.
@@ -137,6 +145,7 @@ pub fn start_node(cfg: ServerConfig) -> Result<ServerHandle, String> {
         let shared_c = Arc::clone(&shared);
         let stop_c = Arc::clone(&stop);
         let peers = cfg.peers.clone();
+        let pool_c = Arc::clone(&peer_pool);
         let node_id = cfg.node_id;
         let auth_token = cfg.auth_token.clone();
         threads.push(std::thread::spawn(move || {
@@ -154,7 +163,7 @@ pub fn start_node(cfg: ServerConfig) -> Result<ServerHandle, String> {
                     let actions = guard.raft.tick(MonotonicClock.now_ms());
                     process_actions(&mut guard, actions, cv)
                 };
-                dispatch_outbound(node_id, &auth_token, &peers, outbound);
+                dispatch_outbound(node_id, &auth_token, &peers, &pool_c, outbound);
             }
         }));
     }
@@ -163,6 +172,7 @@ pub fn start_node(cfg: ServerConfig) -> Result<ServerHandle, String> {
     {
         let shared_c = Arc::clone(&shared);
         let stop_c = Arc::clone(&stop);
+        let pool_c = Arc::clone(&peer_pool);
         let active_c = Arc::clone(&active_clients);
         threads.push(std::thread::spawn(move || {
             while !stop_c.load(Ordering::SeqCst) {
@@ -173,10 +183,12 @@ pub fn start_node(cfg: ServerConfig) -> Result<ServerHandle, String> {
                             continue;
                         }
                         let s_c = Arc::clone(&shared_c);
+                        let st_c = Arc::clone(&stop_c);
+                        let p_c = Arc::clone(&pool_c);
                         let act_c = Arc::clone(&active_c);
                         act_c.fetch_add(1, Ordering::AcqRel);
                         std::thread::spawn(move || {
-                            handle_tcp_client(stream, s_c);
+                            handle_tcp_client(stream, s_c, p_c, st_c);
                             act_c.fetch_sub(1, Ordering::AcqRel);
                         });
                     }
@@ -388,28 +400,52 @@ fn apply_committed_entries(
     }
 }
 
+fn send_raft_rpc(addr: SocketAddr, slot: &Mutex<Option<TcpStream>>, msg: &WireRequest) {
+    let mut guard = slot.lock().expect("peer conn lock");
+    let mut cached = guard.take();
+    for attempt in 0..2 {
+        let mut stream = if let Some(s) = cached.take() {
+            s
+        } else {
+            let Ok(s) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
+                return;
+            };
+            let _ = s.set_nodelay(true);
+            let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
+            let _ = s.set_write_timeout(Some(Duration::from_millis(500)));
+            s
+        };
+        if write_frame(&mut stream, msg).is_ok() && read_frame::<WireResponse>(&mut stream).is_ok()
+        {
+            *guard = Some(stream);
+            return;
+        }
+        if attempt == 1 {
+            return;
+        }
+    }
+}
+
 fn dispatch_outbound(
     from_node: NodeId,
     auth_token: &Option<String>,
     peers: &HashMap<NodeId, SocketAddr>,
+    peer_pool: &PeerPool,
     outbound: Vec<(NodeId, quorum_core::raft::RaftRpc)>,
 ) {
     for (to, rpc) in outbound {
         let Some(&addr) = peers.get(&to) else {
             continue;
         };
+        let pool_c = Arc::clone(peer_pool);
         let msg = WireRequest::Raft {
             from_node,
             rpc,
             auth_token: auth_token.clone(),
         };
         std::thread::spawn(move || {
-            if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) {
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-                let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-                if write_frame(&mut stream, &msg).is_ok() {
-                    let _: std::io::Result<WireResponse> = read_frame(&mut stream);
-                }
+            if let Some(slot) = pool_c.get(&to) {
+                send_raft_rpc(addr, slot, &msg);
             }
         });
     }
@@ -436,251 +472,286 @@ fn check_auth(cfg: &ServerConfig, token: &Option<String>) -> Result<(), String> 
     }
 }
 
-fn handle_tcp_client(mut stream: TcpStream, shared: Arc<(Mutex<NodeShared>, Condvar)>) {
+fn handle_tcp_client(
+    mut stream: TcpStream,
+    shared: Arc<(Mutex<NodeShared>, Condvar)>,
+    peer_pool: PeerPool,
+    stop: Arc<AtomicBool>,
+) {
     let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
-    let Ok(req) = read_frame::<WireRequest>(&mut stream) else {
-        return;
-    };
+    let mut idle_rounds = 0u32;
+    while !stop.load(Ordering::Acquire) {
+        let req = match read_frame::<WireRequest>(&mut stream) {
+            Ok(r) => {
+                idle_rounds = 0;
+                r
+            }
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                idle_rounds += 1;
+                if idle_rounds >= 120 {
+                    break;
+                }
+                continue;
+            }
+            Err(_) => break,
+        };
 
-    let resp = match req {
-        WireRequest::Raft {
-            from_node,
-            rpc,
-            auth_token,
-        } => {
-            let (lock, cv) = &*shared;
-            let action_res = {
-                let mut g = lock.lock().expect("node lock");
+        let resp = match req {
+            WireRequest::Raft {
+                from_node,
+                rpc,
+                auth_token,
+            } => {
+                let (lock, cv) = &*shared;
+                let action_res = {
+                    let mut g = lock.lock().expect("node lock");
+                    if let Err(err) = check_auth(&g.cfg, &auth_token) {
+                        Err(err)
+                    } else if let Some(ref fatal) = g.fatal_error {
+                        Err(format!("node_halted: {fatal}"))
+                    } else {
+                        let actions = g.raft.step(MonotonicClock.now_ms(), from_node, rpc);
+                        let out = process_actions(&mut g, actions, cv);
+                        Ok((
+                            g.cfg.node_id,
+                            g.cfg.auth_token.clone(),
+                            g.cfg.peers.clone(),
+                            out,
+                        ))
+                    }
+                };
+                match action_res {
+                    Ok((node_id, token, peers, outbound)) => {
+                        dispatch_outbound(node_id, &token, &peers, &peer_pool, outbound);
+                        WireResponse::Ack
+                    }
+                    Err(err) => WireResponse::Simple {
+                        ok: false,
+                        error: Some(err),
+                    },
+                }
+            }
+
+            WireRequest::ClusterStatus { auth_token } => {
+                let (lock, _) = &*shared;
+                let g = lock.lock().expect("node lock");
                 if let Err(err) = check_auth(&g.cfg, &auth_token) {
-                    Err(err)
+                    WireResponse::Simple {
+                        ok: false,
+                        error: Some(err),
+                    }
                 } else if let Some(ref fatal) = g.fatal_error {
-                    Err(format!("node_halted: {fatal}"))
+                    WireResponse::Simple {
+                        ok: false,
+                        error: Some(format!("node_halted: {fatal}")),
+                    }
                 } else {
-                    let actions = g.raft.step(MonotonicClock.now_ms(), from_node, rpc);
-                    let out = process_actions(&mut g, actions, cv);
-                    Ok((
-                        g.cfg.node_id,
-                        g.cfg.auth_token.clone(),
-                        g.cfg.peers.clone(),
-                        out,
-                    ))
-                }
-            };
-            match action_res {
-                Ok((node_id, token, peers, outbound)) => {
-                    dispatch_outbound(node_id, &token, &peers, outbound);
-                    WireResponse::Ack
-                }
-                Err(err) => WireResponse::Simple {
-                    ok: false,
-                    error: Some(err),
-                },
-            }
-        }
-
-        WireRequest::ClusterStatus { auth_token } => {
-            let (lock, _) = &*shared;
-            let g = lock.lock().expect("node lock");
-            if let Err(err) = check_auth(&g.cfg, &auth_token) {
-                WireResponse::Simple {
-                    ok: false,
-                    error: Some(err),
-                }
-            } else if let Some(ref fatal) = g.fatal_error {
-                WireResponse::Simple {
-                    ok: false,
-                    error: Some(format!("node_halted: {fatal}")),
-                }
-            } else {
-                let st = g.txn.engine().stats().unwrap_or_default();
-                WireResponse::ClusterStatus {
-                    node_id: g.cfg.node_id,
-                    role: g.raft.role,
-                    term: g.raft.persistent.current_term,
-                    commit_index: g.raft.commit_index,
-                    last_applied: g.raft.last_applied,
-                    leader_hint: g.raft.leader_hint,
-                    wal_bytes: st.wal_bytes,
-                    sstable_count: st.sstable_count,
+                    let st = g.txn.engine().stats().unwrap_or_default();
+                    WireResponse::ClusterStatus {
+                        node_id: g.cfg.node_id,
+                        role: g.raft.role,
+                        term: g.raft.persistent.current_term,
+                        commit_index: g.raft.commit_index,
+                        last_applied: g.raft.last_applied,
+                        leader_hint: g.raft.leader_hint,
+                        wal_bytes: st.wal_bytes,
+                        sstable_count: st.sstable_count,
+                    }
                 }
             }
-        }
 
-        WireRequest::TxnStatus {
-            protocol_version,
-            request_id,
-            payload_hash,
-            auth_token,
-        } => handle_txn_status(
-            &shared,
-            protocol_version,
-            request_id,
-            payload_hash,
-            auth_token,
-        ),
+            WireRequest::TxnStatus {
+                protocol_version,
+                request_id,
+                payload_hash,
+                auth_token,
+            } => handle_txn_status(
+                &shared,
+                &peer_pool,
+                protocol_version,
+                request_id,
+                payload_hash,
+                auth_token,
+            ),
 
-        WireRequest::Get {
-            protocol_version,
-            namespace,
-            key,
-            auth_token,
-        } => handle_linearizable_get(&shared, protocol_version, namespace, key, auth_token),
+            WireRequest::Get {
+                protocol_version,
+                namespace,
+                key,
+                auth_token,
+            } => handle_linearizable_get(
+                &shared,
+                &peer_pool,
+                protocol_version,
+                namespace,
+                key,
+                auth_token,
+            ),
 
-        WireRequest::BatchCommit {
-            protocol_version,
-            namespace,
-            request_id,
-            payload_hash,
-            operations,
-            auth_token,
-        } => handle_batch_commit(
-            &shared,
-            protocol_version,
-            TxnRequest {
+            WireRequest::BatchCommit {
+                protocol_version,
                 namespace,
                 request_id,
                 payload_hash,
                 operations,
-            },
-            auth_token,
-        ),
+                auth_token,
+            } => handle_batch_commit(
+                &shared,
+                &peer_pool,
+                protocol_version,
+                TxnRequest {
+                    namespace,
+                    request_id,
+                    payload_hash,
+                    operations,
+                },
+                auth_token,
+            ),
 
-        WireRequest::SnapshotExport { auth_token } => {
-            let (lock, _) = &*shared;
-            let g = lock.lock().expect("node lock");
-            if let Err(err) = check_auth(&g.cfg, &auth_token) {
-                WireResponse::SnapshotExport {
-                    ok: false,
-                    entries: Vec::new(),
-                    digest: String::new(),
-                    error: Some(err),
-                }
-            } else if let Some(ref fatal) = g.fatal_error {
-                WireResponse::SnapshotExport {
-                    ok: false,
-                    entries: Vec::new(),
-                    digest: String::new(),
-                    error: Some(format!("node_halted: {fatal}")),
-                }
-            } else {
-                match g.txn.engine().scan(b"", None, MAX_SCAN_LIMIT) {
-                    Ok(items) => {
-                        if items.len() >= MAX_SCAN_LIMIT {
-                            WireResponse::SnapshotExport {
-                                ok: false,
-                                entries: Vec::new(),
-                                digest: String::new(),
-                                error: Some(format!(
-                                    "snapshot exceeds MAX_SCAN_LIMIT ({MAX_SCAN_LIMIT})"
-                                )),
-                            }
-                        } else {
-                            let pairs: Vec<(Vec<u8>, Vec<u8>)> =
-                                items.into_iter().map(|kv| (kv.key, kv.value)).collect();
-                            let digest = snapshot_digest(&pairs);
-                            WireResponse::SnapshotExport {
-                                ok: true,
-                                entries: pairs,
-                                digest,
-                                error: None,
-                            }
-                        }
-                    }
-                    Err(e) => WireResponse::SnapshotExport {
+            WireRequest::SnapshotExport { auth_token } => {
+                let (lock, _) = &*shared;
+                let g = lock.lock().expect("node lock");
+                if let Err(err) = check_auth(&g.cfg, &auth_token) {
+                    WireResponse::SnapshotExport {
                         ok: false,
                         entries: Vec::new(),
                         digest: String::new(),
-                        error: Some(e.to_string()),
-                    },
-                }
-            }
-        }
-
-        WireRequest::SnapshotRestore {
-            entries,
-            expected_digest,
-            auth_token,
-        } => {
-            let (lock, _) = &*shared;
-            let mut g = lock.lock().expect("node lock");
-            if let Err(err) = check_auth(&g.cfg, &auth_token) {
-                WireResponse::Simple {
-                    ok: false,
-                    error: Some(err),
-                }
-            } else if let Some(ref fatal) = g.fatal_error {
-                WireResponse::Simple {
-                    ok: false,
-                    error: Some(format!("node_halted: {fatal}")),
-                }
-            } else if g
-                .txn
-                .engine()
-                .stats()
-                .map_or(true, |st| st.last_sequence > 0)
-            {
-                WireResponse::Simple {
-                    ok: false,
-                    error: Some(
-                        "snapshot restore requires a clean empty engine (last_sequence == 0)"
-                            .to_string(),
-                    ),
-                }
-            } else if !entries.iter().all(|(k, v)| {
-                !k.is_empty()
-                    && k.len() <= MAX_KEY_BYTES
-                    && v.len() <= MAX_VALUE_BYTES
-                    && (k.starts_with(b"u:") || k.starts_with(b"o:"))
-            }) {
-                WireResponse::Simple {
-                    ok: false,
-                    error: Some(
-                        "snapshot contains invalid or unauthorized keyspace entry".to_string(),
-                    ),
-                }
-            } else if snapshot_digest(&entries) != expected_digest {
-                WireResponse::Simple {
-                    ok: false,
-                    error: Some("snapshot digest mismatch".to_string()),
-                }
-            } else {
-                let mut res = Ok(());
-                for chunk in entries.chunks(128) {
-                    let ops: Vec<WriteOp> = chunk
-                        .iter()
-                        .map(|(k, v)| WriteOp::Put {
-                            key: k.clone(),
-                            value: v.clone(),
-                        })
-                        .collect();
-                    if let Err(e) = g.txn.engine().apply_batch(ops) {
-                        res = Err(e.to_string());
-                        break;
+                        error: Some(err),
+                    }
+                } else if let Some(ref fatal) = g.fatal_error {
+                    WireResponse::SnapshotExport {
+                        ok: false,
+                        entries: Vec::new(),
+                        digest: String::new(),
+                        error: Some(format!("node_halted: {fatal}")),
+                    }
+                } else {
+                    match g.txn.engine().scan(b"", None, MAX_SCAN_LIMIT) {
+                        Ok(items) => {
+                            if items.len() >= MAX_SCAN_LIMIT {
+                                WireResponse::SnapshotExport {
+                                    ok: false,
+                                    entries: Vec::new(),
+                                    digest: String::new(),
+                                    error: Some(format!(
+                                        "snapshot exceeds MAX_SCAN_LIMIT ({MAX_SCAN_LIMIT})"
+                                    )),
+                                }
+                            } else {
+                                let pairs: Vec<(Vec<u8>, Vec<u8>)> =
+                                    items.into_iter().map(|kv| (kv.key, kv.value)).collect();
+                                let digest = snapshot_digest(&pairs);
+                                WireResponse::SnapshotExport {
+                                    ok: true,
+                                    entries: pairs,
+                                    digest,
+                                    error: None,
+                                }
+                            }
+                        }
+                        Err(e) => WireResponse::SnapshotExport {
+                            ok: false,
+                            entries: Vec::new(),
+                            digest: String::new(),
+                            error: Some(e.to_string()),
+                        },
                     }
                 }
-                if let Err(ref e) = res {
-                    g.fatal_error = Some(format!("partial snapshot restore failed: {e}"));
-                } else if let Err(e) = g.txn.engine().flush() {
-                    let msg = format!("snapshot restore flush failed: {e}");
-                    g.fatal_error = Some(msg.clone());
-                    res = Err(msg);
-                }
-                WireResponse::Simple {
-                    ok: res.is_ok(),
-                    error: res.err(),
+            }
+
+            WireRequest::SnapshotRestore {
+                entries,
+                expected_digest,
+                auth_token,
+            } => {
+                let (lock, _) = &*shared;
+                let mut g = lock.lock().expect("node lock");
+                if let Err(err) = check_auth(&g.cfg, &auth_token) {
+                    WireResponse::Simple {
+                        ok: false,
+                        error: Some(err),
+                    }
+                } else if let Some(ref fatal) = g.fatal_error {
+                    WireResponse::Simple {
+                        ok: false,
+                        error: Some(format!("node_halted: {fatal}")),
+                    }
+                } else if g
+                    .txn
+                    .engine()
+                    .stats()
+                    .map_or(true, |st| st.last_sequence > 0)
+                {
+                    WireResponse::Simple {
+                        ok: false,
+                        error: Some(
+                            "snapshot restore requires a clean empty engine (last_sequence == 0)"
+                                .to_string(),
+                        ),
+                    }
+                } else if !entries.iter().all(|(k, v)| {
+                    !k.is_empty()
+                        && k.len() <= MAX_KEY_BYTES
+                        && v.len() <= MAX_VALUE_BYTES
+                        && (k.starts_with(b"u:") || k.starts_with(b"o:"))
+                }) {
+                    WireResponse::Simple {
+                        ok: false,
+                        error: Some(
+                            "snapshot contains invalid or unauthorized keyspace entry".to_string(),
+                        ),
+                    }
+                } else if snapshot_digest(&entries) != expected_digest {
+                    WireResponse::Simple {
+                        ok: false,
+                        error: Some("snapshot digest mismatch".to_string()),
+                    }
+                } else {
+                    let mut res = Ok(());
+                    for chunk in entries.chunks(128) {
+                        let ops: Vec<WriteOp> = chunk
+                            .iter()
+                            .map(|(k, v)| WriteOp::Put {
+                                key: k.clone(),
+                                value: v.clone(),
+                            })
+                            .collect();
+                        if let Err(e) = g.txn.engine().apply_batch(ops) {
+                            res = Err(e.to_string());
+                            break;
+                        }
+                    }
+                    if let Err(ref e) = res {
+                        g.fatal_error = Some(format!("partial snapshot restore failed: {e}"));
+                    } else if let Err(e) = g.txn.engine().flush() {
+                        let msg = format!("snapshot restore flush failed: {e}");
+                        g.fatal_error = Some(msg.clone());
+                        res = Err(msg);
+                    }
+                    WireResponse::Simple {
+                        ok: res.is_ok(),
+                        error: res.err(),
+                    }
                 }
             }
-        }
-    };
+        };
 
-    let _ = write_frame(&mut stream, &resp);
+        if write_frame(&mut stream, &resp).is_err() {
+            break;
+        }
+    }
 }
 
 fn with_read_barrier<T, F>(
     shared: &Arc<(Mutex<NodeShared>, Condvar)>,
+    peer_pool: &PeerPool,
     protocol_version: u16,
     auth_token: Option<String>,
     op: F,
@@ -722,7 +793,7 @@ where
             }
         }
     };
-    dispatch_outbound(node_id, &token, &peers, outbound);
+    dispatch_outbound(node_id, &token, &peers, peer_pool, outbound);
 
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut g = lock.lock().expect("node lock");
@@ -753,12 +824,13 @@ where
 
 fn handle_txn_status(
     shared: &Arc<(Mutex<NodeShared>, Condvar)>,
+    peer_pool: &PeerPool,
     protocol_version: u16,
     request_id: RequestId,
     payload_hash: quorum_core::txn::PayloadHash,
     auth_token: Option<String>,
 ) -> WireResponse {
-    match with_read_barrier(shared, protocol_version, auth_token, |g| {
+    match with_read_barrier(shared, peer_pool, protocol_version, auth_token, |g| {
         g.txn
             .resolve_status(&request_id, &payload_hash, SystemClock.now_ms())
             .map_err(|e| e.to_string())
@@ -780,12 +852,13 @@ fn handle_txn_status(
 
 fn handle_linearizable_get(
     shared: &Arc<(Mutex<NodeShared>, Condvar)>,
+    peer_pool: &PeerPool,
     protocol_version: u16,
     namespace: String,
     key: Vec<u8>,
     auth_token: Option<String>,
 ) -> WireResponse {
-    match with_read_barrier(shared, protocol_version, auth_token, |g| {
+    match with_read_barrier(shared, peer_pool, protocol_version, auth_token, |g| {
         g.txn.get(&namespace, &key).map_err(|e| e.to_string())
     }) {
         Ok((val, leader_hint)) => WireResponse::Get {
@@ -805,6 +878,7 @@ fn handle_linearizable_get(
 
 fn handle_batch_commit(
     shared: &Arc<(Mutex<NodeShared>, Condvar)>,
+    peer_pool: &PeerPool,
     protocol_version: u16,
     req: TxnRequest,
     auth_token: Option<String>,
@@ -907,7 +981,7 @@ fn handle_batch_commit(
             }
         }
     };
-    dispatch_outbound(node_id, &token, &peers, outbound);
+    dispatch_outbound(node_id, &token, &peers, peer_pool, outbound);
 
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut g = lock.lock().expect("node lock");

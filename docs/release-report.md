@@ -36,9 +36,9 @@ RocksDB achieves higher steady-state 100k and read-only throughput and ~6x small
 
 ### Replicated 3-Node Cluster: QuorumDB vs. `etcd 3.7.4`
 
-- **QuorumDB (`quorum-server` framed TCP, per-request socket):** `70.93` writes/s (`p50=15.801 ms`, `p95=16.874 ms`), `84.03` linearizable reads/s (`p50=11.144 ms`, `p95=16.598 ms`), **failover + commit = `335.84 ms`**.
-- **`etcd 3.7.4` (HTTP v3 gateway, `--election-timeout 500`):** `488.27` writes/s (`p50=1.906 ms`, `p95=3.153 ms`), `609.55` linearizable reads/s (`p50=1.518 ms`, `p95=2.767 ms`), **failover + commit = `3,012.46 ms`**.
-- **Mandatory SEC EDGAR Live Cluster Demo:** `200` SEC EDGAR records imported, initial election `268.55 ms`, leader-kill re-election `352.9 ms`, ambiguous `RequestId` resolution `362.99 ms` (`Committed { applied_sequence: 11 }`), cross-cluster snapshot digest `599587a2:212` (`snapshot_restore_match: true`, `201` keys verified).
+- **QuorumDB (`quorum-server` persistent TCP keep-alive + `PeerPool`):** `729.17` writes/s (`p50=1.375 ms`, `p95=2.031 ms`), `2,548.19` linearizable reads/s (`p50=0.388 ms`, `p95=0.53 ms`), **failover + commit = `311.89 ms`**.
+- **`etcd 3.7.4` (HTTP v3 gateway, `--election-timeout 500`):** `853.6` writes/s (`p50=1.064 ms`, `p95=1.679 ms`), `1,086.8` linearizable reads/s (`p50=0.883 ms`, `p95=1.161 ms`), **failover + commit = `3,012.74 ms`**.
+- **Mandatory SEC EDGAR Live Cluster Demo:** `200` SEC EDGAR records imported, initial election `274.87 ms`, leader-kill re-election `316.17 ms`, ambiguous `RequestId` resolution `317.08 ms` (`Committed { applied_sequence: 11 }`), cross-cluster snapshot digest `bc9b9eb7:212` (`snapshot_restore_match: true`, `201` keys verified).
 
 ---
 

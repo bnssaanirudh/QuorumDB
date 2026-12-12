@@ -52,21 +52,65 @@ class QuorumClient:
         self.namespace = namespace
         self.auth_token = auth_token
         self.timeout_sec = timeout_sec
+        self._conns: dict[tuple[str, int], socket.socket] = {}
+        self._preferred_endpoint: Optional[tuple[str, int]] = None
+
+    def close(self) -> None:
+        for sock in self._conns.values():
+            try:
+                sock.close()
+            except OSError:
+                pass
+        self._conns.clear()
+
+    def __enter__(self) -> "QuorumClient":
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        self.close()
+
+    def _get_or_connect(self, host: str, port: int) -> socket.socket:
+        ep = (host, port)
+        sock = self._conns.get(ep)
+        if sock is None:
+            sock = socket.create_connection(ep, timeout=self.timeout_sec)
+            sock.settimeout(self.timeout_sec)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self._conns[ep] = sock
+        return sock
+
+    def _drop_conn(self, host: str, port: int) -> None:
+        ep = (host, port)
+        sock = self._conns.pop(ep, None)
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
 
     def _rpc(self, host: str, port: int, msg: dict) -> object:
         payload = json.dumps(msg, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         if len(payload) > MAX_FRAME_BYTES:
             raise ValueError(f"request frame exceeds MAX_FRAME_BYTES ({len(payload)} > {MAX_FRAME_BYTES})")
         frame = struct.pack("<I", len(payload)) + payload
-        with socket.create_connection((host, port), timeout=self.timeout_sec) as sock:
-            sock.settimeout(self.timeout_sec)
-            sock.sendall(frame)
-            len_buf = self._recv_exact(sock, 4)
-            (resp_len,) = struct.unpack("<I", len_buf)
-            if resp_len == 0 or resp_len > MAX_FRAME_BYTES:
-                raise ValueError(f"invalid response frame length {resp_len}")
-            body = self._recv_exact(sock, resp_len)
-            return json.loads(body.decode("utf-8"))
+        for attempt in range(2):
+            sock = self._get_or_connect(host, port)
+            try:
+                sock.sendall(frame)
+                len_buf = self._recv_exact(sock, 4)
+                (resp_len,) = struct.unpack("<I", len_buf)
+                if resp_len == 0 or resp_len > MAX_FRAME_BYTES:
+                    raise ValueError(f"invalid response frame length {resp_len}")
+                body = self._recv_exact(sock, resp_len)
+                return json.loads(body.decode("utf-8"))
+            except (OSError, ConnectionError):
+                self._drop_conn(host, port)
+                if attempt == 1:
+                    raise
+        raise ConnectionError("failed to complete RPC")
 
     @staticmethod
     def _recv_exact(sock: socket.socket, n: int) -> bytes:
@@ -141,10 +185,17 @@ class QuorumClient:
                 out.append({"endpoint": f"{host}:{port}", "error": str(exc)})
         return out
 
+    def _ordered_endpoints(self) -> list[tuple[str, int]]:
+        if self._preferred_endpoint in self.endpoints:
+            return [self._preferred_endpoint] + [
+                ep for ep in self.endpoints if ep != self._preferred_endpoint
+            ]
+        return list(self.endpoints)
+
     def _retry_across_endpoints(self, msg: dict, max_attempts: int) -> dict:
         last_err = "no endpoints reachable"
         for attempt in range(max_attempts):
-            for host, port in self.endpoints:
+            for host, port in self._ordered_endpoints():
                 try:
                     resp = self._rpc(host, port, msg)
                     if resp == "Ack":
@@ -155,7 +206,10 @@ class QuorumClient:
                     if not isinstance(body, dict):
                         return resp
                     if body.get("ok"):
+                        self._preferred_endpoint = (host, port)
                         return resp
+                    if self._preferred_endpoint == (host, port):
+                        self._preferred_endpoint = None
                     last_err = body.get("error") or "unknown error"
                     if last_err.lower() not in {
                         "not_leader",
@@ -165,6 +219,8 @@ class QuorumClient:
                     }:
                         raise RuntimeError(last_err)
                 except OSError as exc:
+                    if self._preferred_endpoint == (host, port):
+                        self._preferred_endpoint = None
                     last_err = str(exc)
             time.sleep(min(0.1 * (attempt + 1), 0.5))
         raise TimeoutError(f"exhausted {max_attempts} attempts: {last_err}")

@@ -81,6 +81,8 @@ def bench_quorumdb_3node(ops: int = 200) -> dict:
         surviving = QuorumClient([("127.0.0.1", ports[i]) for i in (1, 2, 3) if i != leader_id], namespace="bench")
         surviving.batch_commit([WriteOp("put", b"post-failover", b"ok")], request_id="qb-failover")
         failover_ms = (time.perf_counter() - f0) * 1000.0
+        client.close()
+        surviving.close()
 
         write_lat_ms.sort()
         read_lat_ms.sort()
@@ -237,7 +239,7 @@ def main() -> int:
     e = bench_etcd_3node(200)
     out = {
         "gate": "Q5_replicated_baseline",
-        "note": "QuorumDB uses per-request framed TCP RPC (no persistent keep-alive pool in Python SDK yet); etcd uses HTTP/1.1 JSON gateway v3.",
+        "note": "QuorumDB uses persistent framed TCP keep-alive RPC with cached leader endpoint in Python SDK; etcd uses HTTP/1.1 JSON gateway v3.",
         "quorumdb_3node": q,
         "etcd_3node": e,
     }
