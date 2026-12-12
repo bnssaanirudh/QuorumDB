@@ -12,6 +12,7 @@ from typing import Optional
 import uuid
 
 WIRE_PROTOCOL_VERSION = 1
+MAX_FRAME_BYTES = 8 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,7 @@ def compute_payload_hash(namespace: str, ops: list[WriteOp]) -> str:
     canonical = json.dumps(
         [namespace, [op.to_wire() for op in ops]],
         separators=(",", ":"),
+        ensure_ascii=False,
     ).encode("utf-8")
     return hashlib.sha256(canonical).hexdigest()
 
@@ -51,14 +53,18 @@ class QuorumClient:
         self.auth_token = auth_token
         self.timeout_sec = timeout_sec
 
-    def _rpc(self, host: str, port: int, msg: dict) -> dict:
-        payload = json.dumps(msg, separators=(",", ":")).encode("utf-8")
+    def _rpc(self, host: str, port: int, msg: dict) -> object:
+        payload = json.dumps(msg, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        if len(payload) > MAX_FRAME_BYTES:
+            raise ValueError(f"request frame exceeds MAX_FRAME_BYTES ({len(payload)} > {MAX_FRAME_BYTES})")
         frame = struct.pack("<I", len(payload)) + payload
         with socket.create_connection((host, port), timeout=self.timeout_sec) as sock:
             sock.settimeout(self.timeout_sec)
             sock.sendall(frame)
             len_buf = self._recv_exact(sock, 4)
             (resp_len,) = struct.unpack("<I", len_buf)
+            if resp_len == 0 or resp_len > MAX_FRAME_BYTES:
+                raise ValueError(f"invalid response frame length {resp_len}")
             body = self._recv_exact(sock, resp_len)
             return json.loads(body.decode("utf-8"))
 
@@ -125,8 +131,12 @@ class QuorumClient:
         for host, port in self.endpoints:
             try:
                 resp = self._rpc(host, port, {"ClusterStatus": {"auth_token": self.auth_token}})
-                if "ClusterStatus" in resp:
+                if isinstance(resp, dict) and "ClusterStatus" in resp:
                     out.append({"endpoint": f"{host}:{port}", **resp["ClusterStatus"]})
+                elif isinstance(resp, dict) and "Simple" in resp:
+                    simple = resp["Simple"]
+                    if not simple.get("ok"):
+                        raise RuntimeError(simple.get("error", "cluster_status rejected"))
             except OSError as exc:
                 out.append({"endpoint": f"{host}:{port}", "error": str(exc)})
         return out
@@ -137,11 +147,22 @@ class QuorumClient:
             for host, port in self.endpoints:
                 try:
                     resp = self._rpc(host, port, msg)
+                    if resp == "Ack":
+                        return {"Ack": None}
+                    if not isinstance(resp, dict):
+                        raise RuntimeError(f"unexpected wire response: {resp!r}")
                     body = next(iter(resp.values()))
+                    if not isinstance(body, dict):
+                        return resp
                     if body.get("ok"):
                         return resp
                     last_err = body.get("error") or "unknown error"
-                    if last_err not in {"not_leader", "Quorum unavailable", "quorum_timeout", "commit_timeout"}:
+                    if last_err.lower() not in {
+                        "not_leader",
+                        "quorum unavailable",
+                        "quorum_timeout",
+                        "commit_timeout",
+                    }:
                         raise RuntimeError(last_err)
                 except OSError as exc:
                     last_err = str(exc)

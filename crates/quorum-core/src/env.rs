@@ -4,7 +4,8 @@
 //! and transaction state machines to run both in live Tokio servers and inside
 //! the deterministic discrete-event simulator.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::OnceLock;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Abstract monotonic/logical clock in milliseconds.
 pub trait Clock: Send + Sync {
@@ -16,7 +17,7 @@ pub trait RngSource: Send + Sync {
     fn next_u64(&mut self) -> u64;
 }
 
-/// Wall-clock backed implementation for live server nodes.
+/// Wall-clock backed implementation for timestamps and retention deadlines.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemClock;
 
@@ -26,6 +27,18 @@ impl Clock for SystemClock {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0)
+    }
+}
+
+/// Monotonic elapsed-time clock for Raft timeouts and heartbeat intervals.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct MonotonicClock;
+
+impl Clock for MonotonicClock {
+    fn now_ms(&self) -> u64 {
+        static START: OnceLock<Instant> = OnceLock::new();
+        let origin = START.get_or_init(Instant::now);
+        origin.elapsed().as_millis() as u64
     }
 }
 

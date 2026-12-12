@@ -208,3 +208,134 @@ fn persistent_raft_state_crc_and_atomic_roundtrip() {
         Err(EngineError::Corruption { .. })
     ));
 }
+
+#[test]
+fn raft_preserves_vote_on_same_term_and_rejects_malformed_append() {
+    use quorum_core::raft::{RaftConfig, RaftLogEntry, RaftNode, RaftRpc};
+
+    let mut node = RaftNode::new(
+        RaftConfig::three_node(1, 200),
+        PersistentRaftState::default(),
+        0,
+    );
+    let mut acts = Vec::new();
+    node.start_election(10, &mut acts);
+    assert_eq!(node.persistent.current_term, 1);
+    assert_eq!(node.persistent.voted_for, Some(1));
+
+    // AppendEntries in same term 1 transitions candidate->follower, MUST keep voted_for=Some(1).
+    let ae_acts = node.step(
+        20,
+        2,
+        RaftRpc::AppendEntries {
+            term: 1,
+            leader_id: 2,
+            prev_log_index: 0,
+            prev_log_term: 0,
+            entries: vec![RaftLogEntry {
+                index: 1,
+                term: 1,
+                command: b"a".to_vec(),
+            }],
+            leader_commit: 0,
+            read_barrier_seq: None,
+        },
+    );
+    assert!(!ae_acts.is_empty());
+    assert_eq!(node.persistent.voted_for, Some(1));
+
+    // RequestVote from node 3 in same term 1 must be denied.
+    let rv_acts = node.step(
+        25,
+        3,
+        RaftRpc::RequestVote {
+            term: 1,
+            candidate_id: 3,
+            last_log_index: 5,
+            last_log_term: 1,
+        },
+    );
+    assert!(matches!(
+        rv_acts.last(),
+        Some(RaftAction::Send {
+            rpc: RaftRpc::RequestVoteResp {
+                vote_granted: false,
+                ..
+            },
+            ..
+        })
+    ));
+
+    // Push an uncommitted second entry locally, then receive empty heartbeat with leader_commit=5:
+    // commit_index must remain capped at last_new_entry_index (=1), not jump to 2.
+    node.persistent.log.push(RaftLogEntry {
+        index: 2,
+        term: 1,
+        command: b"uncommitted".to_vec(),
+    });
+    let hb_acts = node.step(
+        30,
+        2,
+        RaftRpc::AppendEntries {
+            term: 1,
+            leader_id: 2,
+            prev_log_index: 1,
+            prev_log_term: 1,
+            entries: vec![],
+            leader_commit: 5,
+            read_barrier_seq: None,
+        },
+    );
+    assert_eq!(node.commit_index, 1);
+    assert!(matches!(
+        hb_acts.last(),
+        Some(RaftAction::Send {
+            rpc: RaftRpc::AppendEntriesResp {
+                success: true,
+                match_index: 1,
+                ..
+            },
+            ..
+        })
+    ));
+
+    // Non-contiguous entry index in AppendEntries must be rejected.
+    let bad_acts = node.step(
+        35,
+        2,
+        RaftRpc::AppendEntries {
+            term: 1,
+            leader_id: 2,
+            prev_log_index: 1,
+            prev_log_term: 1,
+            entries: vec![RaftLogEntry {
+                index: 3,
+                term: 1,
+                command: b"gap".to_vec(),
+            }],
+            leader_commit: 1,
+            read_barrier_seq: None,
+        },
+    );
+    assert!(matches!(
+        bad_acts.last(),
+        Some(RaftAction::Send {
+            rpc: RaftRpc::AppendEntriesResp { success: false, .. },
+            ..
+        })
+    ));
+
+    // Unknown peer RPC is ignored.
+    assert!(node
+        .step(
+            40,
+            99,
+            RaftRpc::RequestVote {
+                term: 99,
+                candidate_id: 99,
+                last_log_index: 99,
+                last_log_term: 99,
+            }
+        )
+        .is_empty());
+}

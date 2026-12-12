@@ -5,6 +5,8 @@
 //! outcomes under prefix `o:<request_id>` within the **same** atomic `Engine::apply_batch`
 //! WAL frame, ensuring data effects and recorded outcomes are atomic under crash recovery.
 
+use std::sync::Mutex;
+
 use serde::{Deserialize, Serialize};
 
 use crate::engine::Engine;
@@ -57,6 +59,7 @@ struct StoredOutcome {
 pub struct TxnEngine {
     engine: Engine,
     retention_window_ms: u64,
+    apply_lock: Mutex<()>,
 }
 
 impl TxnEngine {
@@ -64,6 +67,7 @@ impl TxnEngine {
         Self {
             engine,
             retention_window_ms,
+            apply_lock: Mutex::new(()),
         }
     }
 
@@ -82,11 +86,7 @@ impl TxnEngine {
                 "request_id length must be in 1..=256".to_string(),
             ));
         }
-        if req.namespace.is_empty() || req.namespace.contains(':') || req.namespace.len() > 128 {
-            return Err(EngineError::InvalidInput(
-                "namespace must be non-empty, <= 128 bytes, and contain no ':'".to_string(),
-            ));
-        }
+        validate_namespace(&req.namespace)?;
         if req.operations.is_empty() || req.operations.len() >= MAX_BATCH_OPS {
             // Reserve 1 slot in the batch for the atomic outcome record.
             return Err(EngineError::InvalidInput(format!(
@@ -95,6 +95,14 @@ impl TxnEngine {
                 MAX_BATCH_OPS - 1
             )));
         }
+        let expected_hash = PayloadHash::compute_for_ops(&req.namespace, &req.operations)?;
+        if expected_hash != req.payload_hash {
+            return Err(EngineError::PayloadMismatch);
+        }
+
+        let _guard = self.apply_lock.lock().map_err(|_| {
+            EngineError::InvalidInput("transaction engine mutex poisoned".to_string())
+        })?;
 
         let outcome_key = outcome_key_for(&req.request_id);
         if let Some(existing_bytes) = self.engine.get(&outcome_key)? {
@@ -179,10 +187,12 @@ impl TxnEngine {
     }
 
     pub fn get(&self, namespace: &str, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        validate_namespace(namespace)?;
         self.engine.get(&namespaced_key(namespace, key))
     }
 
     pub fn scan_namespace(&self, namespace: &str, limit: usize) -> Result<Vec<KeyValue>> {
+        validate_namespace(namespace)?;
         let prefix = format!("u:{namespace}:");
         let mut end = prefix.as_bytes().to_vec();
         // Exclusive upper bound for prefix scan.
@@ -200,6 +210,15 @@ impl TxnEngine {
             })
             .collect())
     }
+}
+
+fn validate_namespace(namespace: &str) -> Result<()> {
+    if namespace.is_empty() || namespace.contains(':') || namespace.len() > 128 {
+        return Err(EngineError::InvalidInput(
+            "namespace must be non-empty, <= 128 bytes, and contain no ':'".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn namespaced_key(namespace: &str, key: &[u8]) -> Vec<u8> {

@@ -14,6 +14,8 @@ pub enum WireRequest {
     Raft {
         from_node: NodeId,
         rpc: RaftRpc,
+        #[serde(default)]
+        auth_token: Option<String>,
     },
     Get {
         protocol_version: u16,

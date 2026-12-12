@@ -237,6 +237,61 @@ fn three_node_cluster_failover_idempotent_retry_and_snapshot_restore() {
         } if d == &digest
     ));
 
+    // Verify SnapshotRestore rejects non-empty engine (P0-7).
+    let non_empty_restore = rpc(
+        restore_addr,
+        &WireRequest::SnapshotRestore {
+            entries,
+            expected_digest: digest,
+            auth_token: Some("secret-ns-token".to_string()),
+        },
+    );
+    assert!(matches!(
+        non_empty_restore,
+        WireResponse::Simple { ok: false, .. }
+    ));
+
+    // Verify unauthenticated Raft RPC is rejected and unauth bad protocol_version hides leader_hint.
+    let unauth_raft = rpc(
+        new_leader_addr,
+        &WireRequest::Raft {
+            from_node: 1,
+            rpc: quorum_core::raft::RaftRpc::RequestVote {
+                term: 99,
+                candidate_id: 1,
+                last_log_index: 0,
+                last_log_term: 0,
+            },
+            auth_token: None,
+        },
+    );
+    assert!(matches!(
+        unauth_raft,
+        WireResponse::Simple {
+            ok: false,
+            error: Some(ref e),
+        } if e == "unauthorized"
+    ));
+
+    let unauth_status = rpc(
+        new_leader_addr,
+        &WireRequest::TxnStatus {
+            protocol_version: 999,
+            request_id: RequestId("tx-100".to_string()),
+            payload_hash,
+            auth_token: None,
+        },
+    );
+    assert!(matches!(
+        unauth_status,
+        WireResponse::Txn {
+            ok: false,
+            leader_hint: None,
+            error: Some(ref e),
+            ..
+        } if e == "unauthorized"
+    ));
+
     restore_node.shutdown();
     for (_, h) in nodes {
         h.shutdown();

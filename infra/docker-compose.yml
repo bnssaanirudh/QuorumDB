@@ -1,0 +1,56 @@
+services:
+  node1:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    command:
+      - "--node-id=1"
+      - "--listen=0.0.0.0:7101"
+      - "--metrics-addr=0.0.0.0:9101"
+      - "--peer=2=node2:7102"
+      - "--peer=3=node3:7103"
+      - "--data-dir=/var/lib/quorumdb/node1"
+    ports:
+      - "7101:7101"
+      - "9101:9101"
+    volumes:
+      - node1_data:/var/lib/quorumdb/node1
+
+  node2:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    command:
+      - "--node-id=2"
+      - "--listen=0.0.0.0:7102"
+      - "--metrics-addr=0.0.0.0:9102"
+      - "--peer=1=node1:7101"
+      - "--peer=3=node3:7103"
+      - "--data-dir=/var/lib/quorumdb/node2"
+    ports:
+      - "7102:7102"
+      - "9102:9102"
+    volumes:
+      - node2_data:/var/lib/quorumdb/node2
+
+  node3:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    command:
+      - "--node-id=3"
+      - "--listen=0.0.0.0:7103"
+      - "--metrics-addr=0.0.0.0:9103"
+      - "--peer=1=node1:7101"
+      - "--peer=2=node2:7102"
+      - "--data-dir=/var/lib/quorumdb/node3"
+    ports:
+      - "7103:7103"
+      - "9103:9103"
+    volumes:
+      - node3_data:/var/lib/quorumdb/node3
+
+volumes:
+  node1_data:
+  node2_data:
+  node3_data:

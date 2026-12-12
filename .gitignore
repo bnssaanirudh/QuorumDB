@@ -8,6 +8,11 @@
 .DS_Store
 Thumbs.db
 
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
 # Raw/processed datasets (retain only small permitted test fixtures & manifests)
 /data/raw/
 /data/processed/

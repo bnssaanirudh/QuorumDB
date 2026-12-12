@@ -262,7 +262,7 @@ impl SimCluster {
     fn apply_event(&mut self, step: usize, ev: &SimEvent) -> Option<InvariantViolation> {
         match ev {
             SimEvent::Tick { node, dt_ms } => {
-                self.now_ms += *dt_ms;
+                self.now_ms = self.now_ms.saturating_add(*dt_ms);
                 if self.disks[node].crashed {
                     return None;
                 }
@@ -510,7 +510,6 @@ impl SimCluster {
             }
         }
 
-        let mut pending_apply = Vec::new();
         for act in actions {
             match act {
                 RaftAction::PersistState => {
@@ -530,9 +529,11 @@ impl SimCluster {
                     });
                 }
                 RaftAction::ApplyCommitted(entries) => {
-                    pending_apply.extend(entries);
+                    if let Some(v) = self.apply_committed_entries(node_id, entries, step) {
+                        return Some(v);
+                    }
                 }
-                RaftAction::ReadBarrierReady { .. } => {
+                RaftAction::ReadBarrierReady { read_index, .. } => {
                     let disk = &self.disks[&node_id];
                     if let Some(err) = self
                         .oracle
@@ -544,13 +545,30 @@ impl SimCluster {
                             step,
                         });
                     }
+                    if read_index < self.oracle.max_read_index {
+                        return Some(InvariantViolation {
+                            kind: "linearizability_stale_read".to_string(),
+                            detail: format!(
+                                "node {node_id} ReadBarrierReady regressed from index {} to {}",
+                                self.oracle.max_read_index, read_index
+                            ),
+                            step,
+                        });
+                    }
+                    self.oracle.max_read_index = read_index;
+                    let applied_idx = self.nodes[&node_id].last_applied;
+                    let (exp_a, exp_b) = self.oracle.expected_state_up_to(applied_idx);
+                    if (disk.durable_a, disk.durable_b) != (exp_a, exp_b) {
+                        return Some(InvariantViolation {
+                            kind: "linearizability_state_mismatch".to_string(),
+                            detail: format!(
+                                "node {node_id} at applied_idx={applied_idx} observed ({}, {}), expected ({exp_a}, {exp_b})",
+                                disk.durable_a, disk.durable_b
+                            ),
+                            step,
+                        });
+                    }
                 }
-            }
-        }
-
-        if !pending_apply.is_empty() {
-            if let Some(v) = self.apply_committed_entries(node_id, pending_apply, step) {
-                return Some(v);
             }
         }
 
@@ -663,6 +681,7 @@ pub fn minimize_trace(mutant: MutantKind, failing_events: &[SimEvent]) -> Vec<Si
 
 /// Generate a candidate event using a seeded RNG.
 pub fn random_event(rng: &mut SplitMixRng, req_pool: &[String]) -> SimEvent {
+    assert!(!req_pool.is_empty(), "req_pool must not be empty");
     let r = (rng.next_u64() % 100) as usize;
     let node = FIXED_CLUSTER_NODES[(rng.next_u64() as usize) % 3];
     if r < 22 {

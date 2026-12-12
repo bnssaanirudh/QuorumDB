@@ -25,6 +25,7 @@ pub type LogIndex = u64;
 pub const FIXED_CLUSTER_NODES: [NodeId; 3] = [1, 2, 3];
 pub const RAFT_STATE_FILE: &str = "raft_state.json";
 const RAFT_MAGIC: [u8; 4] = *b"QRFT";
+pub const MAX_RAFT_STATE_BYTES: usize = 64 * 1024 * 1024;
 
 pub const fn majority_quorum(cluster_size: usize) -> usize {
     (cluster_size / 2) + 1
@@ -73,9 +74,18 @@ impl PersistentRaftState {
     pub fn save_atomic(&self, dir: &Path) -> Result<()> {
         let payload =
             serde_json::to_vec(self).map_err(|e| EngineError::InvalidInput(e.to_string()))?;
+        if payload.len() > MAX_RAFT_STATE_BYTES {
+            return Err(EngineError::InvalidInput(format!(
+                "raft_state payload size {} exceeds limit {MAX_RAFT_STATE_BYTES}",
+                payload.len()
+            )));
+        }
+        let payload_len_u32 = u32::try_from(payload.len()).map_err(|_| {
+            EngineError::InvalidInput("raft_state payload exceeds u32 length".to_string())
+        })?;
         let mut buf = Vec::with_capacity(8 + payload.len() + 4);
         buf.extend_from_slice(&RAFT_MAGIC);
-        buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&payload_len_u32.to_le_bytes());
         buf.extend_from_slice(&payload);
         let crc = crc32c::crc32c(&buf);
         buf.extend_from_slice(&crc.to_le_bytes());
@@ -131,7 +141,7 @@ impl PersistentRaftState {
             });
         }
         let len = u32::from_le_bytes(bytes[4..8].try_into().expect("4 bytes")) as usize;
-        if 8 + len + 4 != bytes.len() {
+        if len > MAX_RAFT_STATE_BYTES || 8 + len + 4 != bytes.len() {
             return Err(EngineError::Corruption {
                 file: RAFT_STATE_FILE.to_string(),
                 offset: 4,
@@ -232,6 +242,7 @@ impl RaftConfig {
 struct PendingReadBarrier {
     read_index: LogIndex,
     term: Term,
+    created_at_ms: u64,
     acks: HashSet<NodeId>,
 }
 
@@ -294,6 +305,9 @@ impl RaftNode {
                 }
             }
             Role::Leader => {
+                let stale_window = self.cfg.election_timeout_ms.saturating_mul(8).max(10_000);
+                self.pending_reads
+                    .retain(|_, b| now_ms.saturating_sub(b.created_at_ms) <= stale_window);
                 if now_ms.saturating_sub(self.last_heartbeat_ms) >= self.cfg.heartbeat_interval_ms {
                     self.last_heartbeat_ms = now_ms;
                     self.broadcast_append_entries(None, &mut actions);
@@ -306,7 +320,11 @@ impl RaftNode {
     /// Force an immediate election (used in tests/deterministic ticks).
     pub fn start_election(&mut self, now_ms: u64, actions: &mut Vec<RaftAction>) {
         self.role = Role::Candidate;
-        self.persistent.current_term += 1;
+        self.persistent.current_term = self
+            .persistent
+            .current_term
+            .checked_add(1)
+            .expect("raft term overflow");
         self.persistent.voted_for = Some(self.cfg.node_id);
         self.leader_hint = None;
         self.committed_in_current_term = false;
@@ -370,6 +388,7 @@ impl RaftNode {
             PendingReadBarrier {
                 read_index: self.commit_index,
                 term: self.persistent.current_term,
+                created_at_ms: self.last_heartbeat_ms,
                 acks,
             },
         );
@@ -379,8 +398,11 @@ impl RaftNode {
     }
 
     /// Process an incoming Raft RPC from `from_peer`.
-    pub fn step(&mut self, now_ms: u64, _from_peer: NodeId, rpc: RaftRpc) -> Vec<RaftAction> {
+    pub fn step(&mut self, now_ms: u64, from_peer: NodeId, rpc: RaftRpc) -> Vec<RaftAction> {
         let mut actions = Vec::new();
+        if !self.cfg.peers.contains(&from_peer) {
+            return actions;
+        }
         match rpc {
             RaftRpc::RequestVote {
                 term,
@@ -388,6 +410,9 @@ impl RaftNode {
                 last_log_index,
                 last_log_term,
             } => {
+                if !self.cfg.peers.contains(&candidate_id) {
+                    return actions;
+                }
                 if term > self.persistent.current_term {
                     self.become_follower(term, None, &mut actions);
                 }
@@ -421,6 +446,9 @@ impl RaftNode {
                 voter_id,
                 vote_granted,
             } => {
+                if !self.cfg.peers.contains(&voter_id) {
+                    return actions;
+                }
                 if term > self.persistent.current_term {
                     self.become_follower(term, None, &mut actions);
                     return actions;
@@ -445,6 +473,9 @@ impl RaftNode {
                 leader_commit,
                 read_barrier_seq,
             } => {
+                if !self.cfg.peers.contains(&leader_id) {
+                    return actions;
+                }
                 if term < self.persistent.current_term {
                     actions.push(RaftAction::Send {
                         to: leader_id,
@@ -481,17 +512,57 @@ impl RaftNode {
                     return actions;
                 }
 
+                // Validate contiguous indices starting at `prev_log_index + 1` and
+                // ensure no conflicting overwrite of already-committed entries.
+                let mut valid_entries = true;
+                let mut expected_idx = prev_log_index.checked_add(1);
+                for entry in &entries {
+                    let Some(exp) = expected_idx else {
+                        valid_entries = false;
+                        break;
+                    };
+                    if entry.index == 0 || entry.index != exp {
+                        valid_entries = false;
+                        break;
+                    }
+                    if entry.index <= self.commit_index {
+                        if let Some(existing) = self.persistent.log.get((entry.index - 1) as usize)
+                        {
+                            if existing.term != entry.term {
+                                valid_entries = false;
+                                break;
+                            }
+                        } else {
+                            valid_entries = false;
+                            break;
+                        }
+                    }
+                    expected_idx = exp.checked_add(1);
+                }
+                if !valid_entries {
+                    actions.push(RaftAction::Send {
+                        to: leader_id,
+                        rpc: RaftRpc::AppendEntriesResp {
+                            term: self.persistent.current_term,
+                            follower_id: self.cfg.node_id,
+                            success: false,
+                            match_index: 0,
+                            read_barrier_seq,
+                        },
+                    });
+                    return actions;
+                }
+
+                let last_new_entry_index = prev_log_index + entries.len() as u64;
                 let mut mutated = false;
                 for entry in entries {
                     let idx_zero = (entry.index - 1) as usize;
                     if let Some(existing) = self.persistent.log.get(idx_zero) {
                         if existing.term != entry.term {
                             // Truncate conflicting uncommitted suffix and append.
-                            if entry.index > self.commit_index {
-                                self.persistent.log.truncate(idx_zero);
-                                self.persistent.log.push(entry);
-                                mutated = true;
-                            }
+                            self.persistent.log.truncate(idx_zero);
+                            self.persistent.log.push(entry);
+                            mutated = true;
                         }
                     } else {
                         self.persistent.log.push(entry);
@@ -503,7 +574,9 @@ impl RaftNode {
                 }
 
                 if leader_commit > self.commit_index {
-                    self.commit_index = leader_commit.min(self.persistent.last_log_index());
+                    self.commit_index = leader_commit
+                        .min(last_new_entry_index)
+                        .min(self.persistent.last_log_index());
                     self.emit_applies(&mut actions);
                 }
 
@@ -513,7 +586,7 @@ impl RaftNode {
                         term: self.persistent.current_term,
                         follower_id: self.cfg.node_id,
                         success: true,
-                        match_index: self.persistent.last_log_index(),
+                        match_index: last_new_entry_index,
                         read_barrier_seq,
                     },
                 });
@@ -526,6 +599,9 @@ impl RaftNode {
                 match_index,
                 read_barrier_seq,
             } => {
+                if !self.cfg.peers.contains(&follower_id) {
+                    return actions;
+                }
                 if term > self.persistent.current_term {
                     self.become_follower(term, None, &mut actions);
                     return actions;
@@ -582,15 +658,17 @@ impl RaftNode {
         leader: Option<NodeId>,
         actions: &mut Vec<RaftAction>,
     ) {
-        let changed = term != self.persistent.current_term || self.persistent.voted_for.is_some();
+        let higher_term = term > self.persistent.current_term;
         self.role = Role::Follower;
-        self.persistent.current_term = term;
-        self.persistent.voted_for = None;
+        if higher_term {
+            self.persistent.current_term = term;
+            self.persistent.voted_for = None;
+        }
         self.leader_hint = leader;
         self.votes_received.clear();
         self.pending_reads.clear();
         self.committed_in_current_term = false;
-        if changed {
+        if higher_term {
             actions.push(RaftAction::PersistState);
         }
     }

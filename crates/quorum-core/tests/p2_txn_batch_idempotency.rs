@@ -140,3 +140,33 @@ fn atomic_batch_idempotency_across_flush_compact_reopen_and_expiry() {
         RequestStatus::UnknownOrExpired
     );
 }
+
+#[test]
+fn txn_rejects_colon_namespace_and_spoofed_payload_hash() {
+    let dir = tempdir().unwrap();
+    let db = Engine::open(dir.path(), EngineOptions::default()).unwrap();
+    let txn = TxnEngine::new(db, 10_000);
+
+    assert!(matches!(
+        txn.get("ns1:sub", b"k"),
+        Err(EngineError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        txn.scan_namespace("ns1:sub", 10),
+        Err(EngineError::InvalidInput(_))
+    ));
+
+    let bad_req = TxnRequest {
+        namespace: "ledger".to_string(),
+        request_id: RequestId("spoofed-hash".to_string()),
+        payload_hash: PayloadHash("deadbeef".to_string()),
+        operations: vec![WriteOp::Put {
+            key: b"A".to_vec(),
+            value: b"1".to_vec(),
+        }],
+    };
+    assert!(matches!(
+        txn.apply_committed(&bad_req, 1_000),
+        Err(EngineError::PayloadMismatch)
+    ));
+}

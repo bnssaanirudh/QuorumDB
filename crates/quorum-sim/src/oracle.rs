@@ -17,6 +17,14 @@ pub struct LedgerOracle {
     pub leaders_by_term: BTreeMap<Term, NodeId>,
     /// Committed log entries per index (index -> (term, command)).
     pub committed_log: BTreeMap<LogIndex, (Term, Vec<u8>)>,
+    /// Highest linearizable ReadIndex confirmed so far (monotonicity check).
+    pub max_read_index: LogIndex,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct OracleTransferCmd {
+    request_id: String,
+    delta: i64,
 }
 
 impl LedgerOracle {
@@ -48,6 +56,28 @@ impl LedgerOracle {
             self.leaders_by_term.insert(term, node_id);
         }
         None
+    }
+
+    /// Compute the deterministic ledger state `(A, B)` for all committed entries `1..=up_to`.
+    pub fn expected_state_up_to(&self, up_to: LogIndex) -> (i64, i64) {
+        let mut a = 100i64;
+        let mut b = 100i64;
+        let mut seen = std::collections::HashSet::new();
+        for (&idx, (_, cmd_bytes)) in &self.committed_log {
+            if idx > up_to {
+                break;
+            }
+            if cmd_bytes.is_empty() {
+                continue;
+            }
+            if let Ok(cmd) = serde_json::from_slice::<OracleTransferCmd>(cmd_bytes) {
+                if seen.insert(cmd.request_id) {
+                    a -= cmd.delta;
+                    b += cmd.delta;
+                }
+            }
+        }
+        (a, b)
     }
 }
 
