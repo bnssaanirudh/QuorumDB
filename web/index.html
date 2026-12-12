@@ -11,6 +11,9 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+  <!-- Subtle Global CRT Scanline Texture -->
+  <div class="crt-overlay" aria-hidden="true"></div>
+
   <!-- Fixed Top Section Telemetry Strip -->
   <header class="telemetry-bar" id="telemetryBar">
     <div class="telemetry-progress" id="scrollProgress"></div>
@@ -80,6 +83,7 @@
     <!-- 1. HERO SECTION -->
     <section class="hero-section" id="hero" data-section="hero">
       <canvas id="heroCanvas" class="hero-canvas" aria-hidden="true"></canvas>
+      <div class="hero-aurora" aria-hidden="true"></div>
       <div class="ambient-telemetry" aria-hidden="true">
         <span class="amb amb-1">[QWAL_CRC32C_VERIFIED]</span>
         <span class="amb amb-2">[RAFT_QUORUM 2/3 ACKS]</span>
@@ -90,32 +94,32 @@
 
       <div class="hero-grid">
         <div class="hero-left">
-          <p class="eyebrow">PHASE 1–4 · SAFE RUST DISTRIBUTED KV ENGINE</p>
-          <h1 class="hero-title">
+          <p class="eyebrow scramble-text" data-text="PHASE 1–4 · SAFE RUST DISTRIBUTED KV ENGINE">PHASE 1–4 · SAFE RUST DISTRIBUTED KV ENGINE</p>
+          <h1 class="hero-title reveal-hero">
             Replicated Storage.<br />
             <span class="mint-glow">Proven, Deterministic.</span>
           </h1>
           <div class="hero-kpi-strip">
-            <div class="kpi-pill">
-              <span class="kpi-val">29 / 29</span>
+            <div class="kpi-pill spotlight-card" data-reveal="up" style="--delay:0.05s">
+              <span class="kpi-val"><span class="count-num" data-target="29" data-decimals="0">29</span> / 29</span>
               <span class="kpi-label">Clean-Clone Tests</span>
             </div>
-            <div class="kpi-pill">
-              <span class="kpi-val">729.17 /s</span>
+            <div class="kpi-pill spotlight-card" data-reveal="up" style="--delay:0.12s">
+              <span class="kpi-val"><span class="count-num" data-target="729.17" data-decimals="2">729.17</span> /s</span>
               <span class="kpi-label">3-Node Writes (p50 1.38ms)</span>
             </div>
-            <div class="kpi-pill">
-              <span class="kpi-val">2,548.19 /s</span>
+            <div class="kpi-pill spotlight-card" data-reveal="up" style="--delay:0.19s">
+              <span class="kpi-val"><span class="count-num" data-target="2548.19" data-decimals="2">2,548.19</span> /s</span>
               <span class="kpi-label">ReadIndex Reads (2.3× etcd)</span>
             </div>
-            <div class="kpi-pill">
-              <span class="kpi-val">1,000,000</span>
+            <div class="kpi-pill spotlight-card" data-reveal="up" style="--delay:0.26s">
+              <span class="kpi-val"><span class="count-num" data-target="1000000" data-decimals="0">1,000,000</span></span>
               <span class="kpi-label">Twitter Ops Oracle-Matched</span>
             </div>
           </div>
         </div>
 
-        <div class="hero-right">
+        <div class="hero-right" data-reveal="up" style="--delay:0.15s">
           <p class="hero-desc">
             Annual chaos drills miss rare crash, partition, and retry windows.
             QuorumDB pairs an original CRC32C LSM engine with fixed 3-node Raft,
@@ -123,25 +127,47 @@
             fault simulator that reproduces failures from a single seed.
           </p>
           <div class="hero-buttons">
-            <a href="#fault-probe" class="btn-primary">
+            <a href="#fault-probe" class="btn-primary magnetic-btn">
               <span class="plus-badge">+</span>
               <span>Launch Failover Probe</span>
             </a>
             <a href="#platform" class="btn-outline">Inspect Measured Baselines</a>
           </div>
+          <div class="hero-terminal-preview mono-xs">
+            <div class="term-mini-bar">
+              <span>quorum-sim · deterministic trace</span>
+              <span class="t-ok">LIVE PULSE</span>
+            </div>
+            <div class="term-mini-line" id="heroLiveLine">$ cargo test --locked  <span class="t-ok">-> 29 passed, 0 failed</span><span class="cursor-blink">_</span></div>
+          </div>
         </div>
       </div>
 
-      <div class="scroll-cue">
-        <span class="mono-xs">SCROLL TO PROBE ARCHITECTURE</span>
-        <span class="scroll-line"></span>
+      <!-- Kinetic Telemetry Ticker Band -->
+      <div class="telemetry-marquee" aria-label="Verified system invariants">
+        <div class="marquee-track">
+          <span>◈ QWAL v1 CRC32C</span>
+          <span>◈ READINDEX QUORUM BARRIER</span>
+          <span>◈ 716,256 OPS/S LOCAL WRITES</span>
+          <span>◈ 311.89 MS LEADER FAILOVER</span>
+          <span>◈ 1,000 SEEDED CRASH HISTORIES</span>
+          <span>◈ SEC EDGAR 1,000 FILINGS VERIFIED</span>
+          <span>◈ ZERO UNSAFE RUST</span>
+          <span>◈ QWAL v1 CRC32C</span>
+          <span>◈ READINDEX QUORUM BARRIER</span>
+          <span>◈ 716,256 OPS/S LOCAL WRITES</span>
+          <span>◈ 311.89 MS LEADER FAILOVER</span>
+          <span>◈ 1,000 SEEDED CRASH HISTORIES</span>
+          <span>◈ SEC EDGAR 1,000 FILINGS VERIFIED</span>
+          <span>◈ ZERO UNSAFE RUST</span>
+        </div>
       </div>
     </section>
 
     <!-- 2. INTERACTIVE RAFT & CRASH PROBE -->
     <section class="probe-section" id="fault-probe" data-section="fault-probe">
       <div class="probe-shell">
-        <div class="probe-intro">
+        <div class="probe-intro" data-reveal="up">
           <p class="eyebrow">INTERACTIVE FAULT &amp; RECOVERY SANDBOX</p>
           <h2 class="section-heading-light">What breaks when a leader dies mid-batch?</h2>
           <p class="section-sub-muted">
@@ -151,7 +177,7 @@
           </p>
         </div>
 
-        <div class="probe-panel">
+        <div class="probe-panel spotlight-card" data-reveal="up">
           <div class="probe-controls">
             <div class="control-group">
               <label for="scenarioSelect" class="mono-label">Fault Scenario</label>
@@ -170,10 +196,15 @@
               <label for="transferInput" class="mono-label">Atomic Debit (A → B)</label>
               <input id="transferInput" class="probe-input" type="number" min="1" max="100" value="15" />
             </div>
-            <button type="button" class="btn-primary run-probe-btn" id="runProbeBtn">
-              <span class="plus-badge">+</span>
-              <span>Execute Trace</span>
-            </button>
+            <div class="probe-btn-pair">
+              <button type="button" class="btn-primary run-probe-btn" id="runProbeBtn">
+                <span class="plus-badge">+</span>
+                <span>Execute Trace</span>
+              </button>
+              <button type="button" class="mini-btn auto-cycle-btn active" id="autoCycleBtn" title="Toggle live heartbeat pulse">
+                Auto Pulse: ON
+              </button>
+            </div>
           </div>
 
           <!-- 3-Node Live State Visualizer -->
@@ -192,8 +223,14 @@
             </div>
 
             <div class="topo-links" aria-hidden="true">
-              <div class="link-beam active" id="beam12">AppendEntries · CRC32C</div>
-              <div class="link-beam active" id="beam13">Heartbeat · ReadBarrier</div>
+              <div class="link-beam active" id="beam12">
+                <span class="beam-pulse"></span>
+                <span>AppendEntries · CRC32C</span>
+              </div>
+              <div class="link-beam active" id="beam13">
+                <span class="beam-pulse delay"></span>
+                <span>Heartbeat · ReadBarrier</span>
+              </div>
             </div>
 
             <div class="topo-peers">
@@ -229,7 +266,7 @@
               <span class="oracle-badge pass" id="oracleStatusBadge">A + B = 200 · INVARIANTS HELD</span>
             </div>
             <div class="term-body mono-xs" id="probeLogBody">
-              <div><span class="t-ok">[READY]</span> Select a fault scenario above and click <strong>Execute Trace</strong> to step through QuorumDB recovery semantics.</div>
+              <div><span class="t-ok">[READY]</span> Cluster live heartbeat active. Click <strong>Execute Trace</strong> to inject a fault and verify recovery.</div>
             </div>
           </div>
         </div>
@@ -240,7 +277,8 @@
     <section class="mosaic-section" id="quorum-core" data-section="quorum-core">
       <div class="mosaic-frame">
         <img src="assets/quorum-mosaic-core.jpg" alt="Three interconnected obsidian QuorumDB consensus nodes" class="mosaic-bg-img" />
-        <div class="mosaic-grid-overlay" aria-label="QuorumDB Mosaic">
+        <div class="mosaic-scan-beam" aria-hidden="true"></div>
+        <div class="mosaic-grid-overlay" id="mosaicGrid" aria-label="QuorumDB Mosaic">
           <div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div>
           <div class="tile pixel-tile">Q</div><div class="tile pixel-tile">U</div><div class="tile pixel-tile">O</div><div class="tile pixel-tile">R</div><div class="tile pixel-tile">U</div><div class="tile pixel-tile">M</div><div class="tile pixel-tile">D</div><div class="tile pixel-tile">B</div>
           <div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div><div class="tile"></div>
@@ -250,7 +288,7 @@
         </div>
       </div>
 
-      <div class="editorial-light-band">
+      <div class="editorial-light-band" data-reveal="up">
         <p class="eyebrow-dark">QUORUMDB ARCHITECTURE</p>
         <h2 class="editorial-title-dark">
           STORAGE WITHOUT PHANTOM COMMITS,<br />
@@ -264,11 +302,11 @@
       </div>
     </section>
 
-    <!-- 4. STACKED PIXEL-SHADER ARCHITECTURE CARDS (SEE / PROVE / ACT) -->
+    <!-- 4. STACKED PIXEL-SHADER ARCHITECTURE CARDS -->
     <section class="trio-section" id="architecture" data-section="architecture">
       <!-- Card 1 -->
-      <article class="trio-card card-wal">
-        <div class="trio-shader shader-emerald" aria-hidden="true"></div>
+      <article class="trio-card spotlight-card" data-reveal="up">
+        <canvas class="trio-canvas" data-theme="emerald" aria-hidden="true"></canvas>
         <div class="trio-content">
           <div class="trio-label-row">
             <svg class="pixel-icon" viewBox="0 0 24 24" fill="none">
@@ -278,7 +316,7 @@
               <rect x="4" y="16" width="4" height="4" fill="#5EFF88"/>
               <rect x="16" y="16" width="4" height="4" fill="#5EFF88"/>
             </svg>
-            <span class="trio-tag">DURABLE</span>
+            <span class="trio-tag">01 · DURABLE</span>
           </div>
           <h3 class="trio-headline">
             CRC32C-checksummed WAL frames, immutable sorted SSTables, and atomic manifest commits on local storage.
@@ -306,8 +344,8 @@
       </article>
 
       <!-- Card 2 -->
-      <article class="trio-card card-raft">
-        <div class="trio-shader shader-amber" aria-hidden="true"></div>
+      <article class="trio-card spotlight-card" data-reveal="up">
+        <canvas class="trio-canvas" data-theme="amber" aria-hidden="true"></canvas>
         <div class="trio-content">
           <div class="trio-label-row">
             <svg class="pixel-icon" viewBox="0 0 24 24" fill="none">
@@ -316,7 +354,7 @@
               <rect x="17" y="16" width="4" height="4" fill="#5EFF88"/>
               <path d="M12 7V13M12 13L5 16M12 13L19 16" stroke="#98FEB8" stroke-width="2"/>
             </svg>
-            <span class="trio-tag">REPLICATE</span>
+            <span class="trio-tag">02 · REPLICATE</span>
           </div>
           <h3 class="trio-headline">
             Fixed three-node Raft consensus paired with atomic RequestId outcome locking inside the same WAL batch.
@@ -344,14 +382,14 @@
       </article>
 
       <!-- Card 3 -->
-      <article class="trio-card card-sim">
-        <div class="trio-shader shader-cyan" aria-hidden="true"></div>
+      <article class="trio-card spotlight-card" data-reveal="up">
+        <canvas class="trio-canvas" data-theme="cyan" aria-hidden="true"></canvas>
         <div class="trio-content">
           <div class="trio-label-row">
             <svg class="pixel-icon" viewBox="0 0 24 24" fill="none">
               <path d="M4 12H8L11 5L14 19L17 12H20" stroke="#5EFF88" stroke-width="2"/>
             </svg>
-            <span class="trio-tag">PROVE</span>
+            <span class="trio-tag">03 · PROVE</span>
           </div>
           <h3 class="trio-headline">
             Discrete-event simulation, delta trace minimization, and independent oracle validation—with honest null reporting.
@@ -382,7 +420,7 @@
     <!-- 5. PLATFORM HARDWARE SHOWCASE & LIVE BENCHMARK EXPLORER -->
     <section class="platform-section" id="platform" data-section="platform">
       <div class="scanline-veil" aria-hidden="true"></div>
-      <div class="platform-hero-copy">
+      <div class="platform-hero-copy" data-reveal="up">
         <p class="eyebrow">OBSERVABILITY &amp; EMPIRICAL ARTIFACTS</p>
         <h2 class="platform-title">THE CONTROL PLANE FOR<br />DETERMINISTIC STORAGE</h2>
         <p class="platform-sub">
@@ -398,12 +436,13 @@
         </div>
       </div>
 
-      <div class="hardware-showcase">
+      <div class="hardware-showcase" id="hardwareTilt" data-reveal="up">
+        <div class="hardware-sheen" aria-hidden="true"></div>
         <img src="assets/quorum-console-hero.jpg" alt="Studio showcase of QuorumDB telemetry dashboard on dark aluminum hardware" class="hardware-img" />
       </div>
 
       <!-- Interactive Benchmark & Telemetry Explorer -->
-      <div class="explorer-shell" id="explorerShell">
+      <div class="explorer-shell spotlight-card" id="explorerShell" data-reveal="up">
         <div class="explorer-tabs" role="tablist" aria-label="Telemetry Views">
           <button type="button" class="exp-tab active" data-tab="replicated" role="tab">3-Node vs etcd 3.7.4</button>
           <button type="button" class="exp-tab" data-tab="rocksdb" role="tab">Local vs RocksDB 9.11.2</button>
@@ -416,43 +455,43 @@
 
     <!-- 6. USE CASES & RELEASE PROOF GRID -->
     <section class="usecases-section" id="use-cases" data-section="use-cases">
-      <div class="section-center-head">
+      <div class="section-center-head" data-reveal="up">
         <p class="eyebrow">MODULAR INTERFACES &amp; TOOLING</p>
         <h2 class="section-heading-light">Built to Inspect Every Byte &amp; Failover</h2>
       </div>
 
       <div class="bento-grid">
-        <button type="button" class="bento-card" data-snippet="cli">
+        <button type="button" class="bento-card spotlight-card" data-snippet="cli" data-reveal="up" style="--delay:0.04s">
           <span class="bento-badge">CLI · M4</span>
           <h3>quorum Admin Binary</h3>
           <p><code>init</code>, <code>put</code>, <code>get</code>, <code>scan</code>, <code>flush</code>, <code>compact</code>, <code>verify</code>, <code>stats --json</code> with <code>utf8|hex|base64</code>.</p>
           <span class="bento-link">View command example →</span>
         </button>
-        <button type="button" class="bento-card" data-snippet="python">
+        <button type="button" class="bento-card spotlight-card" data-snippet="python" data-reveal="up" style="--delay:0.09s">
           <span class="bento-badge">SDK · Keep-Alive</span>
           <h3>Python QuorumClient</h3>
           <p>Persistent TCP pool, cached leader routing, automatic retry, and SHA-256 <code>RequestId</code> verification.</p>
           <span class="bento-link">View Python usage →</span>
         </button>
-        <button type="button" class="bento-card" data-snippet="metrics">
+        <button type="button" class="bento-card spotlight-card" data-snippet="metrics" data-reveal="up" style="--delay:0.14s">
           <span class="bento-badge">HTTP · /metrics</span>
           <h3>Prometheus &amp; Health</h3>
           <p>Zero-dependency <code>/health</code> JSON role/term status and Prometheus metrics for Raft &amp; WAL size.</p>
           <span class="bento-link">View endpoints →</span>
         </button>
-        <button type="button" class="bento-card" data-snippet="snapshot">
+        <button type="button" class="bento-card spotlight-card" data-snippet="snapshot" data-reveal="up" style="--delay:0.19s">
           <span class="bento-badge">Admin · Recovery</span>
           <h3>Snapshot Export / Restore</h3>
           <p>CRC32C key-sorted snapshot digests verified across independent clusters before acceptance.</p>
           <span class="bento-link">View RPC flow →</span>
         </button>
-        <button type="button" class="bento-card" data-snippet="sim">
+        <button type="button" class="bento-card spotlight-card" data-snippet="sim" data-reveal="up" style="--delay:0.24s">
           <span class="bento-badge">QA · quorum-sim</span>
           <h3>Deterministic Simulator</h3>
           <p>Seeded event scheduler + trace minimizer isolating safety bugs in minimal reproducible steps.</p>
           <span class="bento-link">View campaign CLI →</span>
         </button>
-        <button type="button" class="bento-card" data-snippet="docker">
+        <button type="button" class="bento-card spotlight-card" data-snippet="docker" data-reveal="up" style="--delay:0.29s">
           <span class="bento-badge">Deploy · Compose</span>
           <h3>3-Node Container Spec</h3>
           <p>Multi-stage Rust Docker build and 3-node <code>docker-compose.yml</code> topology ready for cluster launch.</p>
@@ -460,30 +499,30 @@
         </button>
       </div>
 
-      <div class="impact-banner">
+      <div class="impact-banner" data-reveal="up">
         <p class="eyebrow">MEASURED IMPACT · WSL2 EXT4 REFERENCE</p>
         <h2 class="impact-headline">
           BEFORE CORRUPTION REACHES PRODUCTION:<br />
           <span class="mint-glow">EXACT PROOF, HONEST NUMBERS.</span>
         </h2>
         <div class="impact-stats">
-          <div class="impact-stat">
-            <span class="stat-num">716,256</span>
+          <div class="impact-stat spotlight-card">
+            <span class="stat-num count-num" data-target="716256" data-decimals="0">716,256</span>
             <span class="stat-unit">ops/s</span>
             <span class="stat-desc">Local 10k Sync Writes (128B)</span>
           </div>
-          <div class="impact-stat">
-            <span class="stat-num">2,548.19</span>
+          <div class="impact-stat spotlight-card">
+            <span class="stat-num count-num" data-target="2548.19" data-decimals="2">2,548.19</span>
             <span class="stat-unit">ops/s</span>
             <span class="stat-desc">3-Node Linearizable Reads</span>
           </div>
-          <div class="impact-stat">
-            <span class="stat-num">311.89</span>
+          <div class="impact-stat spotlight-card">
+            <span class="stat-num count-num" data-target="311.89" data-decimals="2">311.89</span>
             <span class="stat-unit">ms</span>
             <span class="stat-desc">Leader-Kill Failover Commit</span>
           </div>
-          <div class="impact-stat">
-            <span class="stat-num">1,000</span>
+          <div class="impact-stat spotlight-card">
+            <span class="stat-num count-num" data-target="1000" data-decimals="0">1,000</span>
             <span class="stat-unit">seeds</span>
             <span class="stat-desc">Zero Acknowledged Data Loss</span>
           </div>
@@ -497,7 +536,7 @@
       <div class="footer-code-ghost ghost-tl mono-xs">impl Engine {<br/>  fn apply_batch(&amp;self, ops: Vec&lt;WriteOp&gt;) -&gt; Result&lt;SequenceNumber&gt;<br/>}</div>
       <div class="footer-code-ghost ghost-tr mono-xs">with QuorumClient(endpoints, namespace="ledger") as db:<br/>  status = db.batch_commit(ops, request_id="tx-42")</div>
 
-      <div class="footer-cta-inner">
+      <div class="footer-cta-inner" data-reveal="up">
         <div class="footer-logo-mark">
           <svg width="48" height="48" viewBox="0 0 28 28" fill="none">
             <rect x="2" y="2" width="10" height="10" rx="2" fill="#0B191B"/>

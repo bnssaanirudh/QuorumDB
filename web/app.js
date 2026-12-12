@@ -100,12 +100,88 @@ Platform: WSL2 Ubuntu (Linux 6.6.87.2-microsoft-standard-WSL2 x86_64), ext4, Rus
         renderExplorerTab(document.querySelector(".exp-tab.active")?.dataset.tab || "replicated");
       }
     } catch {
-      // Static file:// or preview mode cleanly uses embedded verified snapshot.
+      // Static file:// preview uses embedded verified snapshot.
     }
   }
 
   /* ===========================================================
-   * Console Log Drawer
+   * Scroll Reveal Choreography + Animated Metric Counters
+   * =========================================================== */
+  const revealEls = Array.from(document.querySelectorAll("[data-reveal]"));
+  const revealObserver = new IntersectionObserver(
+    (entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add("is-visible");
+          revealObserver.unobserve(entry.target);
+        }
+      });
+    },
+    { threshold: 0.04, rootMargin: "0px 0px -20px 0px" }
+  );
+  revealEls.forEach((el) => revealObserver.observe(el));
+
+  function animateCounter(el) {
+    if (el.dataset.counted) return;
+    el.dataset.counted = "1";
+    const target = parseFloat(el.dataset.target || "0");
+    const decimals = parseInt(el.dataset.decimals || "0", 10);
+    const start = performance.now();
+    const duration = 1100;
+
+    function frame(now) {
+      const p = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - p, 4);
+      const val = target * eased;
+      el.textContent = val.toLocaleString("en-US", {
+        minimumFractionDigits: decimals,
+        maximumFractionDigits: decimals,
+      });
+      if (p < 1) requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  }
+
+  const counterObserver = new IntersectionObserver(
+    (entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          animateCounter(entry.target);
+          counterObserver.unobserve(entry.target);
+        }
+      });
+    },
+    { threshold: 0.5 }
+  );
+  document.querySelectorAll(".count-num").forEach((el) => counterObserver.observe(el));
+
+  /* Mouse-tracking Spotlight Border on Cards */
+  document.querySelectorAll(".spotlight-card").forEach((card) => {
+    card.addEventListener("pointermove", (e) => {
+      const r = card.getBoundingClientRect();
+      card.style.setProperty("--mx", `${e.clientX - r.left}px`);
+      card.style.setProperty("--my", `${e.clientY - r.top}px`);
+    });
+  });
+
+  /* Subtle Scramble Decode Effect on Eyebrow */
+  const scrambleEl = document.querySelector(".scramble-text");
+  if (scrambleEl) {
+    const finalTxt = scrambleEl.dataset.text || scrambleEl.textContent;
+    const glyphs = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789#<>";
+    let step = 0;
+    const timer = setInterval(() => {
+      step += 1.5;
+      scrambleEl.textContent = finalTxt
+        .split("")
+        .map((ch, idx) => (ch === " " || idx < step ? finalTxt[idx] : glyphs[Math.floor(Math.random() * glyphs.length)]))
+        .join("");
+      if (step >= finalTxt.length) clearInterval(timer);
+    }, 28);
+  }
+
+  /* ===========================================================
+   * Console Log Drawer + Hero Live Terminal Stream
    * =========================================================== */
   const consoleDrawer = document.getElementById("consoleDrawer");
   const consoleOutput = document.getElementById("consoleOutput");
@@ -139,6 +215,20 @@ Platform: WSL2 Ubuntu (Linux 6.6.87.2-microsoft-standard-WSL2 x86_64), ext4, Rus
     consoleOutput.textContent = "";
   });
 
+  const heroLiveLine = document.getElementById("heroLiveLine");
+  const LIVE_COMMANDS = [
+    `$ cargo test --locked  <span class="t-ok">-> 29 passed, 0 failed</span>`,
+    `$ python3 scripts/bench_etcd_cluster.py  <span class="t-ok">-> 2,548.19 reads/s</span>`,
+    `$ python3 scripts/run_full_v2_demo.py  <span class="t-ok">-> snapshot bc9b9eb7:212 OK</span>`,
+    `$ ./target/release/quorum verify  <span class="t-ok">-> QWAL/QSST/QMAN verified</span>`,
+  ];
+  let liveCmdIdx = 0;
+  setInterval(() => {
+    if (!heroLiveLine) return;
+    liveCmdIdx = (liveCmdIdx + 1) % LIVE_COMMANDS.length;
+    heroLiveLine.innerHTML = `${LIVE_COMMANDS[liveCmdIdx]}<span class="cursor-blink">_</span>`;
+  }, 3200);
+
   /* ===========================================================
    * Top Telemetry Scroll Progress & Active Section Sync
    * =========================================================== */
@@ -170,7 +260,7 @@ Platform: WSL2 Ubuntu (Linux 6.6.87.2-microsoft-standard-WSL2 x86_64), ext4, Rus
   trackedSections.forEach((s) => io.observe(s));
 
   /* ===========================================================
-   * Hero Interactive Canvas: 3-Node Raft Mesh + Dot Field
+   * Hero 60fps Canvas: 3D Orbital Consensus Core + Curved Packets
    * =========================================================== */
   const heroCanvas = document.getElementById("heroCanvas");
   if (heroCanvas) {
@@ -195,75 +285,125 @@ Platform: WSL2 Ubuntu (Linux 6.6.87.2-microsoft-standard-WSL2 x86_64), ext4, Rus
       mouse.y = e.clientY;
     });
 
+    const cubeVerts = [
+      [-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1],
+      [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1],
+    ];
+    const cubeEdges = [
+      [0, 1], [1, 2], [2, 3], [3, 0],
+      [4, 5], [5, 6], [6, 7], [7, 4],
+      [0, 4], [1, 5], [2, 6], [3, 7],
+    ];
+
+    function projectPoint(x, y, z, cx, cy, scale) {
+      const fov = 4.2;
+      const dist = fov / (fov + z);
+      return [cx + x * scale * dist, cy + y * scale * dist];
+    }
+
     function drawHero() {
-      tick += 0.015;
+      tick += 0.016;
       ctx.clearRect(0, 0, w, h);
 
-      // Subtle interactive telemetry dot grid
-      const spacing = 42;
+      // Interactive Dot Grid
+      const spacing = 40;
       for (let gx = spacing / 2; gx < w; gx += spacing) {
         for (let gy = spacing / 2; gy < h; gy += spacing) {
           const dx = gx - mouse.x;
           const dy = gy - mouse.y;
           const dist = Math.hypot(dx, dy);
-          const boost = dist < 170 ? (1 - dist / 170) * 0.45 : 0;
-          ctx.fillStyle = `rgba(94, 255, 136, ${(0.07 + boost).toFixed(3)})`;
-          ctx.fillRect(gx, gy, boost > 0.1 ? 2.2 : 1.3, boost > 0.1 ? 2.2 : 1.3);
+          const wave = Math.sin(gx * 0.015 + gy * 0.015 - tick * 1.4) * 0.03;
+          const boost = dist < 190 ? (1 - dist / 190) * 0.52 : 0;
+          ctx.fillStyle = `rgba(94, 255, 136, ${Math.max(0.03, 0.07 + wave + boost).toFixed(3)})`;
+          const sz = boost > 0.12 ? 2.4 : 1.35;
+          ctx.fillRect(gx, gy, sz, sz);
         }
       }
 
-      // Three Raft quorum cluster nodes in right-center atmospheric space
-      const cx = w * 0.62;
-      const cy = h * 0.64;
-      const rx = Math.min(w * 0.22, 240);
-      const ry = Math.min(h * 0.16, 130);
+      const cx = w * 0.65;
+      const cy = h * 0.61;
+      const rx = Math.min(w * 0.23, 250);
+      const ry = Math.min(h * 0.17, 138);
+
+      // 3D Rotating Consensus Cube at the core
+      const ax = tick * 0.45;
+      const ay = tick * 0.72;
+      const projected = cubeVerts.map(([vx, vy, vz]) => {
+        const y1 = vy * Math.cos(ax) - vz * Math.sin(ax);
+        const z1 = vy * Math.sin(ax) + vz * Math.cos(ax);
+        const x2 = vx * Math.cos(ay) + z1 * Math.sin(ay);
+        const z2 = -vx * Math.sin(ay) + z1 * Math.cos(ay);
+        return projectPoint(x2, y1, z2, cx, cy + 8, Math.min(w * 0.055, 58));
+      });
+      ctx.strokeStyle = "rgba(94, 255, 136, 0.24)";
+      ctx.lineWidth = 1;
+      cubeEdges.forEach(([a, b]) => {
+        ctx.beginPath();
+        ctx.moveTo(projected[a][0], projected[a][1]);
+        ctx.lineTo(projected[b][0], projected[b][1]);
+        ctx.stroke();
+      });
+
+      // Orbital Ring
+      ctx.strokeStyle = "rgba(152, 254, 184, 0.14)";
+      ctx.beginPath();
+      ctx.ellipse(cx, cy + 12, rx * 1.05, ry * 1.05, Math.sin(tick * 0.25) * 0.08, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 3-Node Quorum Triangle + Expanding Sonar Rings + Bezier Packet Arcs
       const nodes = [
-        { x: cx + Math.cos(tick * 0.2) * 8, y: cy - ry, label: "NODE_01 [LEADER]", leader: true },
+        { x: cx + Math.cos(tick * 0.35) * 10, y: cy - ry, label: "NODE_01 [LEADER]", leader: true },
         { x: cx - rx, y: cy + ry * 0.72, label: "NODE_02 [FOLLOWER]", leader: false },
         { x: cx + rx, y: cy + ry * 0.72, label: "NODE_03 [FOLLOWER]", leader: false },
       ];
 
-      // Edges
-      ctx.lineWidth = 1.2;
       for (let i = 0; i < nodes.length; i++) {
         for (let j = i + 1; j < nodes.length; j++) {
-          ctx.strokeStyle = "rgba(94, 255, 136, 0.22)";
+          const midX = (nodes[i].x + nodes[j].x) * 0.5;
+          const midY = (nodes[i].y + nodes[j].y) * 0.5 - 24;
+          ctx.strokeStyle = "rgba(94, 255, 136, 0.26)";
+          ctx.lineWidth = 1.25;
           ctx.beginPath();
           ctx.moveTo(nodes[i].x, nodes[i].y);
-          ctx.lineTo(nodes[j].x, nodes[j].y);
+          ctx.quadraticCurveTo(midX, midY, nodes[j].x, nodes[j].y);
           ctx.stroke();
 
-          // Orbiting AppendEntries / ReadIndex packet
-          const t = (tick * 0.55 + i * 0.35 + j * 0.2) % 1;
-          const px = nodes[i].x + (nodes[j].x - nodes[i].x) * t;
-          const py = nodes[i].y + (nodes[j].y - nodes[i].y) * t;
+          // Packet moving along quadratic curve
+          const t = (tick * 0.72 + i * 0.3 + j * 0.2) % 1;
+          const inv = 1 - t;
+          const px = inv * inv * nodes[i].x + 2 * inv * t * midX + t * t * nodes[j].x;
+          const py = inv * inv * nodes[i].y + 2 * inv * t * midY + t * t * nodes[j].y;
+
+          ctx.shadowColor = "#5EFF88";
+          ctx.shadowBlur = 10;
           ctx.fillStyle = "#5EFF88";
           ctx.beginPath();
-          ctx.arc(px, py, 3.2, 0, Math.PI * 2);
+          ctx.arc(px, py, 3.4, 0, Math.PI * 2);
           ctx.fill();
+          ctx.shadowBlur = 0;
         }
       }
 
-      // Draw Nodes
       nodes.forEach((n, idx) => {
         if (n.leader) {
-          const pulse = 18 + Math.sin(tick * 2.5) * 6;
-          ctx.strokeStyle = "rgba(94, 255, 136, 0.25)";
+          const ringR = (tick * 26) % 44;
+          const alpha = Math.max(0, 0.42 - ringR / 105);
+          ctx.strokeStyle = `rgba(94, 255, 136, ${alpha.toFixed(3)})`;
           ctx.beginPath();
-          ctx.arc(n.x, n.y, pulse, 0, Math.PI * 2);
+          ctx.arc(n.x, n.y, 10 + ringR, 0, Math.PI * 2);
           ctx.stroke();
         }
         ctx.fillStyle = n.leader ? "#5EFF88" : "#0b191b";
         ctx.strokeStyle = "#5EFF88";
-        ctx.lineWidth = 1.6;
+        ctx.lineWidth = 1.8;
         ctx.beginPath();
-        ctx.arc(n.x, n.y, n.leader ? 9 : 7, 0, Math.PI * 2);
+        ctx.arc(n.x, n.y, n.leader ? 9.5 : 7.5, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
 
-        ctx.font = '10px "JetBrains Mono", monospace';
-        ctx.fillStyle = idx === 0 ? "rgba(94, 255, 136, 0.75)" : "rgba(152, 254, 184, 0.45)";
-        ctx.fillText(n.label, n.x + 14, n.y + 3);
+        ctx.font = '10.5px "JetBrains Mono", monospace';
+        ctx.fillStyle = idx === 0 ? "rgba(94, 255, 136, 0.88)" : "rgba(152, 254, 184, 0.56)";
+        ctx.fillText(n.label, n.x + 15, n.y + 4);
       });
 
       requestAnimationFrame(drawHero);
@@ -272,7 +412,72 @@ Platform: WSL2 Ubuntu (Linux 6.6.87.2-microsoft-standard-WSL2 x86_64), ext4, Rus
   }
 
   /* ===========================================================
-   * Interactive Fault & Recovery Probe
+   * Trio Card Procedural 60fps Canvas Shaders
+   * =========================================================== */
+  document.querySelectorAll(".trio-canvas").forEach((canvas) => {
+    const ctx = canvas.getContext("2d");
+    const theme = canvas.dataset.theme || "emerald";
+    const palette =
+      theme === "amber"
+        ? "255, 190, 92"
+        : theme === "cyan"
+          ? "72, 229, 255"
+          : "94, 255, 136";
+    let cw = 0;
+    let ch = 0;
+    let phase = Math.random() * 10;
+
+    function resizeCard() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      cw = canvas.clientWidth;
+      ch = canvas.clientHeight;
+      canvas.width = cw * dpr;
+      canvas.height = ch * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    resizeCard();
+    window.addEventListener("resize", resizeCard);
+
+    function drawShader() {
+      phase += 0.02;
+      ctx.clearRect(0, 0, cw, ch);
+
+      // Right-hand pixel-dither thermal block matrix
+      const cell = 14;
+      const startX = Math.floor(cw * 0.48);
+      for (let x = startX; x < cw; x += cell) {
+        for (let y = 0; y < ch; y += cell) {
+          const wave = Math.sin(x * 0.025 + phase) * Math.cos(y * 0.03 - phase * 0.8);
+          const falloff = (x - startX) / Math.max(1, cw - startX);
+          const alpha = Math.max(0, (wave * 0.5 + 0.5) * falloff * 0.24);
+          if (alpha > 0.04) {
+            ctx.fillStyle = `rgba(${palette}, ${alpha.toFixed(3)})`;
+            ctx.fillRect(x, y, cell - 4, cell - 4);
+          }
+        }
+      }
+
+      // Live signal waveform across right flank
+      ctx.strokeStyle = `rgba(${palette}, 0.45)`;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      for (let x = startX; x < cw; x += 6) {
+        const y =
+          ch * 0.52 +
+          Math.sin(x * 0.03 + phase * 2.2) * 28 +
+          Math.cos(x * 0.07 - phase) * 14;
+        if (x === startX) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+
+      requestAnimationFrame(drawShader);
+    }
+    requestAnimationFrame(drawShader);
+  });
+
+  /* ===========================================================
+   * Interactive Fault & Recovery Probe (with Live Auto-Pulse)
    * =========================================================== */
   const simNodes = [1, 2, 3].map((id) => ({
     el: document.getElementById(`simNode${id}`),
@@ -287,20 +492,41 @@ Platform: WSL2 Ubuntu (Linux 6.6.87.2-microsoft-standard-WSL2 x86_64), ext4, Rus
   const probeLogBody = document.getElementById("probeLogBody");
   const oracleStatusBadge = document.getElementById("oracleStatusBadge");
   const runProbeBtn = document.getElementById("runProbeBtn");
+  const autoCycleBtn = document.getElementById("autoCycleBtn");
 
-  function renderWalStrips(count, corruptNode = null) {
+  let autoPulse = true;
+  let runningProbe = false;
+  let walCount = 4;
+
+  function renderWalStrips(count, corruptNode = null, tipIdx = -1) {
     simNodes.forEach((n, idx) => {
       if (!n.wal) return;
       n.wal.innerHTML = "";
       for (let i = 0; i < 8; i++) {
         const div = document.createElement("div");
         const isLast = i === 7;
-        div.className = "wal-block" + (corruptNode === idx + 1 && isLast ? " corrupt" : i < count ? " fresh" : "");
+        let cls = "wal-block";
+        if (corruptNode === idx + 1 && isLast) cls += " corrupt";
+        else if (i < count) cls += " fresh";
+        if (i === tipIdx) cls += " pulse-tip";
+        div.className = cls;
         n.wal.appendChild(div);
       }
     });
   }
-  renderWalStrips(4);
+  renderWalStrips(walCount);
+
+  setInterval(() => {
+    if (!autoPulse || runningProbe) return;
+    const tip = Math.floor(Date.now() / 420) % 4;
+    renderWalStrips(walCount, null, tip);
+  }, 420);
+
+  autoCycleBtn?.addEventListener("click", () => {
+    autoPulse = !autoPulse;
+    autoCycleBtn.classList.toggle("active", autoPulse);
+    autoCycleBtn.textContent = autoPulse ? "Auto Pulse: ON" : "Auto Pulse: OFF";
+  });
 
   function addProbeLine(cls, tag, msg) {
     const row = document.createElement("div");
@@ -309,7 +535,6 @@ Platform: WSL2 Ubuntu (Linux 6.6.87.2-microsoft-standard-WSL2 x86_64), ext4, Rus
     probeLogBody.scrollTop = probeLogBody.scrollHeight;
   }
 
-  let runningProbe = false;
   runProbeBtn?.addEventListener("click", () => {
     if (runningProbe) return;
     runningProbe = true;
@@ -319,7 +544,6 @@ Platform: WSL2 Ubuntu (Linux 6.6.87.2-microsoft-standard-WSL2 x86_64), ext4, Rus
     const aAfter = 100 - delta;
     const bAfter = 100 + delta;
 
-    // Reset baseline visuals
     probeLogBody.innerHTML = "";
     simNodes.forEach((n, idx) => {
       n.el.className = "topo-node " + (idx === 0 ? "leader" : "follower");
@@ -328,16 +552,17 @@ Platform: WSL2 Ubuntu (Linux 6.6.87.2-microsoft-standard-WSL2 x86_64), ext4, Rus
       n.seq.textContent = "10";
       n.bal.textContent = "100 / 100";
     });
-    beam12.className = "link-beam";
-    beam13.className = "link-beam";
+    beam12.className = "link-beam active";
+    beam13.className = "link-beam active";
     ri1.textContent = "ACK (2/3)";
     oracleStatusBadge.textContent = "RUNNING TRACE...";
 
     const steps = [];
     if (scenario === "leader_kill") {
       steps.push([120, () => {
+        walCount = 6;
         simNodes.forEach((n) => (n.seq.textContent = "11"));
-        renderWalStrips(6);
+        renderWalStrips(walCount);
         addProbeLine("t-ok", "RAFT_LOG", `Leader NODE_01 replicates OpTag::Batch(u:A=${aAfter}, u:B=${bAfter}, o:${reqId}) -> quorum 2/3 persisted.`);
         appendConsole(`Probe[leader_kill]: replicated log idx=11 req_id=${reqId}`);
       }]);
@@ -373,7 +598,8 @@ Platform: WSL2 Ubuntu (Linux 6.6.87.2-microsoft-standard-WSL2 x86_64), ext4, Rus
         appendConsole(`Probe[wal_tail]: injected partial tail frame on NODE_01`);
       }]);
       steps.push([680, () => {
-        renderWalStrips(5);
+        walCount = 5;
+        renderWalStrips(walCount);
         simNodes[0].el.className = "topo-node follower";
         simNodes[0].role.className = "node-role role-follower";
         simNodes[0].role.textContent = "REOPENED · T1";
@@ -432,10 +658,36 @@ Platform: WSL2 Ubuntu (Linux 6.6.87.2-microsoft-standard-WSL2 x86_64), ext4, Rus
   });
 
   /* ===========================================================
-   * Interactive Benchmark & Artifact Explorer
+   * Hardware Showcase 3D Tilt + Animated Explorer Bars
    * =========================================================== */
+  const hardwareTilt = document.getElementById("hardwareTilt");
+  if (hardwareTilt) {
+    hardwareTilt.addEventListener("pointermove", (e) => {
+      const r = hardwareTilt.getBoundingClientRect();
+      const px = (e.clientX - r.left) / r.width;
+      const py = (e.clientY - r.top) / r.height;
+      const rx = (0.5 - py) * 7;
+      const ry = (px - 0.5) * 9;
+      hardwareTilt.style.transform = `perspective(1200px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)`;
+      hardwareTilt.style.setProperty("--hx", `${(px * 100).toFixed(1)}%`);
+      hardwareTilt.style.setProperty("--hy", `${(py * 100).toFixed(1)}%`);
+    });
+    hardwareTilt.addEventListener("pointerleave", () => {
+      hardwareTilt.style.transform = "perspective(1200px) rotateX(0deg) rotateY(0deg)";
+    });
+  }
+
   const explorerBody = document.getElementById("explorerBody");
   const tabs = Array.from(document.querySelectorAll(".exp-tab"));
+
+  function animateBars() {
+    requestAnimationFrame(() => {
+      explorerBody.querySelectorAll("[data-w]").forEach((bar, idx) => {
+        bar.style.transitionDelay = `${idx * 45}ms`;
+        bar.style.width = bar.dataset.w;
+      });
+    });
+  }
 
   function renderExplorerTab(tabName) {
     if (!explorerBody) return;
@@ -450,20 +702,21 @@ Platform: WSL2 Ubuntu (Linux 6.6.87.2-microsoft-standard-WSL2 x86_64), ext4, Rus
         <p class="mono-xs" style="color:#8ea6a2;margin-top:0;">${liveData.replicated.note}</p>
         <div class="chart-row">
           <div class="chart-label"><span>3-Node Writes/sec (higher is better)</span><span>QuorumDB: ${q.write_ops_per_sec} ops/s (p50 ${q.write_p50_ms}ms) · etcd 3.7.4: ${e.write_ops_per_sec} ops/s</span></div>
-          <div class="bar-track"><div class="bar-fill-q" style="width:${(q.write_ops_per_sec / maxW) * 100}%"></div></div>
-          <div class="bar-track"><div class="bar-fill-base" style="width:${(e.write_ops_per_sec / maxW) * 100}%"></div></div>
+          <div class="bar-track"><div class="bar-fill-q" data-w="${(q.write_ops_per_sec / maxW) * 100}%"></div></div>
+          <div class="bar-track"><div class="bar-fill-base" data-w="${(e.write_ops_per_sec / maxW) * 100}%"></div></div>
         </div>
         <div class="chart-row">
           <div class="chart-label"><span>3-Node Linearizable Reads/sec (higher is better)</span><span>QuorumDB: ${q.read_ops_per_sec} ops/s (p50 ${q.read_p50_ms}ms) · etcd 3.7.4: ${e.read_ops_per_sec} ops/s</span></div>
-          <div class="bar-track"><div class="bar-fill-q" style="width:${(q.read_ops_per_sec / maxR) * 100}%"></div></div>
-          <div class="bar-track"><div class="bar-fill-base" style="width:${(e.read_ops_per_sec / maxR) * 100}%"></div></div>
+          <div class="bar-track"><div class="bar-fill-q" data-w="${(q.read_ops_per_sec / maxR) * 100}%"></div></div>
+          <div class="bar-track"><div class="bar-fill-base" data-w="${(e.read_ops_per_sec / maxR) * 100}%"></div></div>
         </div>
         <div class="chart-row">
           <div class="chart-label"><span>Leader-Kill Failover + Commit Latency (lower is faster)</span><span>QuorumDB: ${q.failover_commit_ms} ms · etcd 3.7.4: ${e.failover_commit_ms} ms</span></div>
-          <div class="bar-track"><div class="bar-fill-q" style="width:${(q.failover_commit_ms / maxF) * 100}%"></div></div>
-          <div class="bar-track"><div class="bar-fill-base" style="width:${(e.failover_commit_ms / maxF) * 100}%"></div></div>
+          <div class="bar-track"><div class="bar-fill-q" data-w="${(q.failover_commit_ms / maxF) * 100}%"></div></div>
+          <div class="bar-track"><div class="bar-fill-base" data-w="${(e.failover_commit_ms / maxF) * 100}%"></div></div>
         </div>
       `;
+      animateBars();
     } else if (tabName === "rocksdb") {
       const rows = liveData.rocksdb.comparisons;
       const htmlRows = rows
@@ -477,13 +730,14 @@ Platform: WSL2 Ubuntu (Linux 6.6.87.2-microsoft-standard-WSL2 x86_64), ext4, Rus
                 <span>${r.cell}</span>
                 <span>QuorumDB: ${Math.round(r.quorumdb_median_ops_per_sec).toLocaleString()} ops/s (${qDiskMb} MB) · RocksDB 9.11.2: ${Math.round(r.rocksdb_ops_per_sec).toLocaleString()} ops/s (${rDiskMb} MB)</span>
               </div>
-              <div class="bar-track"><div class="bar-fill-q" style="width:${(r.quorumdb_median_ops_per_sec / maxV) * 100}%"></div></div>
-              <div class="bar-track"><div class="bar-fill-base" style="width:${(r.rocksdb_ops_per_sec / maxV) * 100}%"></div></div>
+              <div class="bar-track"><div class="bar-fill-q" data-w="${(r.quorumdb_median_ops_per_sec / maxV) * 100}%"></div></div>
+              <div class="bar-track"><div class="bar-fill-base" data-w="${(r.rocksdb_ops_per_sec / maxV) * 100}%"></div></div>
             </div>
           `;
         })
         .join("");
       explorerBody.innerHTML = `<p class="mono-xs" style="color:#8ea6a2;margin-top:0;">Equal sync=true durability on WSL2 ext4. RocksDB leads on 100k steady-state, read-only cache hits, and compression (~6× smaller disk footprint).</p>${htmlRows}`;
+      animateBars();
     } else if (tabName === "datasets") {
       const { sec, twitter1m, live_demo } = liveData.datasets;
       explorerBody.innerHTML = `
@@ -600,7 +854,7 @@ curl -s http://127.0.0.1:9101/metrics
     },
     snapshot: {
       title: "Verified SnapshotExport / SnapshotRestore",
-      code: `python3 scripts/run_full_v2_demo.py
+      code: `python scripts/run_full_v2_demo.py
 # Exports SnapshotExport with CRC32C key-sorted digest from Cluster A,
 # validates clean empty Cluster B (last_sequence == 0) + keyspace prefixes (u:/o:),
 # restores and compares exported digests: snapshot_restore_match=true.`,
@@ -658,7 +912,7 @@ Verify:  sha256sum -c artifacts/quorumdb-v0.2.0-linux-x86_64.tar.gz.sha256</pre>
   });
 
   /* ===========================================================
-   * Perspective Wireframe Grid Canvas in Mint Footer
+   * Animated Forward-Moving 3D Tunnel Grid in Mint Footer
    * =========================================================== */
   const pCanvas = document.getElementById("perspectiveCanvas");
   if (pCanvas) {
@@ -666,6 +920,7 @@ Verify:  sha256sum -c artifacts/quorumdb-v0.2.0-linux-x86_64.tar.gz.sha256</pre>
     let pw = 0;
     let ph = 0;
     let mouseOffset = { x: 0, y: 0 };
+    let depthPhase = 0;
 
     function resizePersp() {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -679,22 +934,23 @@ Verify:  sha256sum -c artifacts/quorumdb-v0.2.0-linux-x86_64.tar.gz.sha256</pre>
     window.addEventListener("resize", resizePersp);
     pCanvas.parentElement?.addEventListener("mousemove", (e) => {
       const r = pCanvas.getBoundingClientRect();
-      mouseOffset.x = ((e.clientX - r.left) / Math.max(1, r.width) - 0.5) * 28;
-      mouseOffset.y = ((e.clientY - r.top) / Math.max(1, r.height) - 0.5) * 18;
+      mouseOffset.x = ((e.clientX - r.left) / Math.max(1, r.width) - 0.5) * 44;
+      mouseOffset.y = ((e.clientY - r.top) / Math.max(1, r.height) - 0.5) * 26;
     });
 
     function drawPerspective() {
+      depthPhase = (depthPhase + 0.0045) % 1;
       ctx.clearRect(0, 0, pw, ph);
       const vx = pw * 0.5 + mouseOffset.x;
       const vy = ph * 0.44 + mouseOffset.y;
-      ctx.strokeStyle = "rgba(17, 37, 41, 0.22)";
+      ctx.strokeStyle = "rgba(17, 37, 41, 0.24)";
       ctx.lineWidth = 1;
 
-      // Radial rays from vanishing point
       const perimeterPts = [
-        [0, 0], [pw * 0.25, 0], [pw * 0.5, 0], [pw * 0.75, 0], [pw, 0],
-        [pw, ph * 0.5], [pw, ph], [pw * 0.75, ph], [pw * 0.5, ph], [pw * 0.25, ph],
-        [0, ph], [0, ph * 0.5],
+        [0, 0], [pw * 0.2, 0], [pw * 0.4, 0], [pw * 0.6, 0], [pw * 0.8, 0], [pw, 0],
+        [pw, ph * 0.35], [pw, ph * 0.7], [pw, ph],
+        [pw * 0.8, ph], [pw * 0.6, ph], [pw * 0.4, ph], [pw * 0.2, ph], [0, ph],
+        [0, ph * 0.7], [0, ph * 0.35],
       ];
       perimeterPts.forEach(([px, py]) => {
         ctx.beginPath();
@@ -703,12 +959,16 @@ Verify:  sha256sum -c artifacts/quorumdb-v0.2.0-linux-x86_64.tar.gz.sha256</pre>
         ctx.stroke();
       });
 
-      // Concentric depth frames
-      [0.14, 0.28, 0.48, 0.72, 0.96].forEach((scale) => {
+      // Continuous forward-moving tunnel rings
+      const rings = 6;
+      for (let i = 0; i < rings; i++) {
+        const t = (i / rings + depthPhase) % 1;
+        const scale = Math.pow(t, 1.75) * 1.15;
         const fw = pw * scale;
-        const fh = ph * scale * 0.86;
+        const fh = ph * scale * 0.88;
+        ctx.strokeStyle = `rgba(17, 37, 41, ${(0.08 + t * 0.24).toFixed(3)})`;
         ctx.strokeRect(vx - fw / 2, vy - fh / 2, fw, fh);
-      });
+      }
 
       requestAnimationFrame(drawPerspective);
     }
