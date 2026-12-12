@@ -974,4 +974,231 @@ Verify:  sha256sum -c artifacts/quorumdb-v0.2.0-linux-x86_64.tar.gz.sha256</pre>
     }
     requestAnimationFrame(drawPerspective);
   }
+
+  /* ===========================================================
+   * Binary Format Dissector (#binary-wire)
+   * =========================================================== */
+  const WIRE_FORMATS = {
+    qwal: [
+      { label: "0..4 · magic", bytes: "51 57 41 4C", contract: 'Fixed ASCII magic "QWAL". Rejects non-WAL files before allocation.' },
+      { label: "4..6 · version", bytes: "01 00", contract: "Little-endian u16 == 1. Any unknown version returns EngineError::UnsupportedFormat." },
+      { label: "6..10 · record_len", bytes: "24 00 00 00", contract: "Bounded payload length validated against 4 KiB key / 1 MiB value limits pre-read." },
+      { label: "10..18 · sequence", bytes: "0B 00 00 00 00 00 00 00", contract: "Strictly monotonic SequenceNumber (u64 >= 1). Out-of-order interior seq fails closed." },
+      { label: "18..19 · op_tag", bytes: "03", contract: "1=Put, 2=Delete (tombstone), 3=Batch (atomic multi-key Txn + outcome)." },
+      { label: "27.. · key + val", bytes: "75 3A 6C 65 64 67 65 72 ...", contract: "Raw user/outcome bytes. Incomplete final EOF frame truncated safely under LOCK." },
+      { label: "EOF-4 · crc32c", bytes: "A9 4E C1 82", contract: "Hardware/software CRC32C covering [0 .. record_end). Complete bad frame fails closed." },
+    ],
+    qsst: [
+      { label: "blocks · ~4 KiB", bytes: "sorted (key, seq, op, val) + crc32c", contract: "Sorted entries grouped into target 4 KiB data blocks, each sealed with CRC32C." },
+      { label: "index · sparse", bytes: "[first_key, offset, len] + crc32c", contract: "Sparse block index verified before serving SstReader::open / SstRangeIter." },
+      { label: "0..4 · QSST", bytes: "51 53 53 54", contract: 'Fixed 44-byte trailer magic "QSST" guarding SSTable footer alignment.' },
+      { label: "4..8 · ver/flags", bytes: "01 00 00 00", contract: "Format version u16=1, reserved flags=0. Fails closed on unsupported table formats." },
+      { label: "8..40 · ranges", bytes: "index_offset/len · min_seq..max_seq", contract: "Bounds index slice inside file length and records sequence coverage for checkpointing." },
+      { label: "40..44 · crc32c", bytes: "D4 18 77 3F", contract: "CRC32C over bytes [0..40) of the 44B footer. Bit-flips abort open/verify." },
+    ],
+    qman: [
+      { label: "0..4 · QMAN", bytes: "51 4D 41 4E", contract: 'Fixed ASCII magic "QMAN" verifying active MANIFEST file.' },
+      { label: "4..8 · version", bytes: "01 00 00 00", contract: "u32 format_version == 1; fails closed if higher/unknown version encountered." },
+      { label: "8..12 · json_len", bytes: "C8 00 00 00", contract: "Payload length u32 capped at <= 16 MiB prior to allocation." },
+      { label: "12..N · JSON", bytes: '{"checkpoint_sequence":1010,...}', contract: "Atomic ManifestData: checkpoint_sequence, wal_generation, next_sstable_id, active_sstables." },
+      { label: "N..N+4 · crc32c", bytes: "92 0B 5A 11", contract: "Published via tmp.manifest -> sync_all -> rename -> sync_dir." },
+    ],
+    qrft: [
+      { label: "0..4 · QRFT", bytes: "51 52 46 54", contract: 'Fixed ASCII magic "QRFT" protecting replicated consensus metadata.' },
+      { label: "4..8 · payload_len", bytes: "94 02 00 00", contract: "Checked against MAX_RAFT_STATE_BYTES (64 MiB) on save_atomic and load_if_exists." },
+      { label: "8..N · Raft JSON", bytes: '{"current_term":2,"voted_for":2,"log":[...]}', contract: "Persists current_term, voted_for, and replicated RaftLogEntry entries before RPC replies." },
+      { label: "N..N+4 · crc32c", bytes: "7E 33 10 B4", contract: "CRC32C verified on load; PersistState failure halts node before sending RPC responses." },
+    ],
+  };
+
+  const wireSegments = document.getElementById("wireSegments");
+  const wireDetailBox = document.getElementById("wireDetailBox");
+  const wireTabs = Array.from(document.querySelectorAll(".wire-tab"));
+  let currentFormat = "qwal";
+
+  function renderWireFormat(fmt, activeIdx = 0) {
+    currentFormat = fmt;
+    const segs = WIRE_FORMATS[fmt] || [];
+    if (!wireSegments || !wireDetailBox) return;
+    wireSegments.innerHTML = segs
+      .map(
+        (s, i) =>
+          `<button type="button" class="wire-seg-btn ${i === activeIdx ? "active" : ""}" data-idx="${i}">${s.label}</button>`
+      )
+      .join("");
+    const active = segs[activeIdx] || segs[0];
+    if (active) {
+      wireDetailBox.innerHTML = `
+        <div><span class="t-ok">SEGMENT:</span> ${active.label}</div>
+        <div><span class="t-ok">WIRE SAMPLE:</span> <code>${active.bytes}</code></div>
+        <div style="margin-top:4px;"><span class="t-ok">INVARIANT:</span> ${active.contract}</div>
+      `;
+    }
+    wireSegments.querySelectorAll(".wire-seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        renderWireFormat(currentFormat, parseInt(btn.dataset.idx, 10));
+      });
+    });
+  }
+
+  wireTabs.forEach((t) => {
+    t.addEventListener("click", () => {
+      wireTabs.forEach((b) => b.classList.remove("active"));
+      t.classList.add("active");
+      renderWireFormat(t.dataset.format, 0);
+      appendConsole(`Dissecting binary spec: ${t.dataset.format.toUpperCase()}`);
+    });
+  });
+  renderWireFormat("qwal", 0);
+
+  /* ===========================================================
+   * SEC EDGAR Failover Timeline (#failover-story)
+   * =========================================================== */
+  const tSteps = Array.from(document.querySelectorAll(".t-step"));
+  const tFill = document.getElementById("timelineProgressFill");
+  const playTimelineBtn = document.getElementById("playTimelineBtn");
+  const nextTimelineBtn = document.getElementById("nextTimelineBtn");
+  let activeTStep = 0;
+  let timelineTimer = null;
+
+  function setTimelineStep(idx) {
+    activeTStep = idx % tSteps.length;
+    tSteps.forEach((btn, i) => btn.classList.toggle("active", i === activeTStep));
+    if (tFill) {
+      tFill.style.width = `${((activeTStep + 1) / tSteps.length) * 100}%`;
+    }
+  }
+
+  tSteps.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (timelineTimer) {
+        clearInterval(timelineTimer);
+        timelineTimer = null;
+        if (playTimelineBtn) playTimelineBtn.textContent = "▶ Play Walkthrough";
+      }
+      setTimelineStep(parseInt(btn.dataset.step, 10));
+    });
+  });
+
+  nextTimelineBtn?.addEventListener("click", () => {
+    setTimelineStep(activeTStep + 1);
+  });
+
+  playTimelineBtn?.addEventListener("click", () => {
+    if (timelineTimer) {
+      clearInterval(timelineTimer);
+      timelineTimer = null;
+      playTimelineBtn.textContent = "▶ Play Walkthrough";
+      return;
+    }
+    playTimelineBtn.textContent = "⏸ Pause Walkthrough";
+    timelineTimer = setInterval(() => setTimelineStep(activeTStep + 1), 1600);
+  });
+
+  /* ===========================================================
+   * Deterministic Chaos Mutant Inspector (#chaos-lab)
+   * =========================================================== */
+  const MUTANTS = [
+    {
+      name: "AllowFollowerLinearizableRead",
+      invariant: "stale_follower_read",
+      status: "Caught (Dev & Held-Out)",
+      summary: "Allows Read requests directly against an arbitrary follower without a ReadIndex quorum heartbeat barrier.",
+      effect: "Observer catches follower last_applied lagging behind leader state with mismatched ledger values.",
+    },
+    {
+      name: "DropVolatileCrashRollback",
+      invariant: "election_safety / log_matching",
+      status: "Caught (Dev & Held-Out)",
+      summary: "Accidentally promotes volatile uncommitted Raft state into durable_raft across simulated node crash.",
+      effect: "Conflicting logs or double-voted terms break Raft safety on restart; caught cleanly by LedgerOracle.",
+    },
+    {
+      name: "DropCommittedOutcomeOnCrash",
+      invariant: "idempotency_double_apply",
+      status: "Caught (Dev & Held-Out)",
+      summary: "Clears durable outcome index (o:<req_id>) upon node crash recovery while retaining committed WAL logs.",
+      effect: "Client retry re-executes ledger transfer twice, breaking A + B = 200 conservation and outcome uniqueness.",
+    },
+    {
+      name: "DuplicateRetryApplyAfterFailover",
+      invariant: "conservation_or_duplicate_apply",
+      status: "Caught (Dev & Held-Out)",
+      summary: "Applies a previously seen RequestId transfer a second time once a cluster failover has occurred.",
+      effect: "Immediate A + B != 200 conservation violation caught on apply_committed_entries.",
+    },
+    {
+      name: "SkipFsyncOnWalAppend",
+      invariant: "linearizability_state_mismatch",
+      status: "Caught (Dev & Held-Out)",
+      summary: "Omits durable sync before acknowledging Raft/WAL mutations, causing acknowledged entries to vanish on crash.",
+      effect: "Caught by deterministic crash schedules and ReadBarrierReady state verification.",
+    },
+    {
+      name: "CommitFromPreviousTermDirectly",
+      invariant: "election_safety / figure_8",
+      status: "0 / 30 Seeds (Honest Null)",
+      summary: "Models Raft Figure 8 defect: leader directly commits an entry from a prior term using majority count.",
+      effect: "Requires a very specific multi-term split/heal interleaving; unhit under 8,400 events across all 3 strategies (reported transparently).",
+    },
+  ];
+
+  const mutantList = document.getElementById("mutantList");
+  const mutantDetailCard = document.getElementById("mutantDetailCard");
+
+  function renderMutant(idx) {
+    if (!mutantList || !mutantDetailCard) return;
+    mutantList.innerHTML = MUTANTS.map(
+      (m, i) => `
+      <button type="button" class="mutant-btn ${i === idx ? "active" : ""}" data-midx="${i}">
+        <code>${m.name}</code>
+        <span class="mono-xs" style="color:${i === 5 ? "#ffd166" : "#5eff88"}">${m.status}</span>
+      </button>`
+    ).join("");
+    const m = MUTANTS[idx];
+    mutantDetailCard.innerHTML = `
+      <div class="mono-xs" style="color:var(--mint);margin-bottom:6px;">INVARIANT CHECKED: <strong>${m.invariant}</strong></div>
+      <h4 style="margin:0 0 8px;font-size:17px;">${m.name}</h4>
+      <p style="margin:0 0 10px;font-size:13.5px;color:#b4cac6;">${m.summary}</p>
+      <div class="mono-xs" style="color:#8ea6a2;border-top:1px solid var(--border-subtle);padding-top:10px;">
+        ORACLE OUTCOME: ${m.effect}
+      </div>
+    `;
+    mutantList.querySelectorAll(".mutant-btn").forEach((btn) => {
+      btn.addEventListener("click", () => renderMutant(parseInt(btn.dataset.midx, 10)));
+    });
+  }
+  renderMutant(0);
+
+  /* ===========================================================
+   * FAQ / ADR Accordion + Smooth Parallax
+   * =========================================================== */
+  document.querySelectorAll(".faq-item .faq-q").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const item = btn.parentElement;
+      const isOpen = item.classList.contains("open");
+      document.querySelectorAll(".faq-item").forEach((el) => {
+        el.classList.remove("open");
+        el.querySelector(".faq-q")?.setAttribute("aria-expanded", "false");
+      });
+      if (!isOpen) {
+        item.classList.add("open");
+        btn.setAttribute("aria-expanded", "true");
+      }
+    });
+  });
+
+  const parallaxImgs = Array.from(document.querySelectorAll(".parallax-img"));
+  function updateParallax() {
+    const vh = window.innerHeight || 900;
+    parallaxImgs.forEach((img) => {
+      const r = img.getBoundingClientRect();
+      if (r.bottom > 0 && r.top < vh) {
+        const progress = (r.top + r.height * 0.5 - vh * 0.5) / vh;
+        img.style.transform = `scale(1.06) translateY(${(-progress * 18).toFixed(1)}px)`;
+      }
+    });
+  }
+  window.addEventListener("scroll", updateParallax, { passive: true });
+  updateParallax();
 })();

@@ -1719,10 +1719,460 @@ code {
   color: #ccf2dc;
 }
 
+/* ===========================================================
+ * EXPANDED SECTIONS: BinaryWire, FailoverStory, ChaosLab, FAQ
+ * =========================================================== */
+.parallax-img {
+  transition: transform 0.22s ease-out;
+  will-change: transform;
+}
+
+/* 4. BinaryWire Section */
+.wire-section {
+  padding: 90px clamp(16px, 4vw, 56px);
+  background: linear-gradient(180deg, #061217, var(--bg-obsidian));
+  border-top: 1px solid var(--border-subtle);
+}
+
+.wire-shell,
+.failover-shell,
+.chaos-shell,
+.faq-shell {
+  max-width: 1200px;
+  margin: 0 auto;
+}
+
+.wire-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.15fr;
+  gap: 24px;
+  align-items: stretch;
+}
+
+.wire-visual {
+  position: relative;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid rgba(94, 255, 136, 0.22);
+  background: var(--bg-card);
+  min-height: 360px;
+}
+
+.wire-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.wire-caption {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 14px;
+  background: rgba(4, 10, 12, 0.88);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+  padding: 9px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--ink-muted);
+}
+
+.wire-dissector {
+  background: var(--bg-card);
+  border: 1px solid rgba(94, 255, 136, 0.24);
+  border-radius: 16px;
+  padding: 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.wire-title {
+  margin: 0;
+  font-size: clamp(1.5rem, 2.5vw, 2.1rem);
+  font-weight: 400;
+  color: var(--ink-white);
+}
+
+.wire-sub {
+  margin: 0;
+  font-size: 14.5px;
+  color: var(--ink-muted);
+}
+
+.wire-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.wire-tab {
+  background: #0a1719;
+  color: var(--ink-muted);
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  padding: 7px 12px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.wire-tab:hover {
+  color: var(--ink-white);
+}
+
+.wire-tab.active {
+  color: var(--ink-dark);
+  background: var(--mint);
+  border-color: var(--mint);
+  font-weight: 600;
+}
+
+.wire-segments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 12px;
+  background: #061217;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+}
+
+.wire-seg-btn {
+  background: rgba(94, 255, 136, 0.08);
+  border: 1px solid rgba(94, 255, 136, 0.24);
+  color: #cfe4df;
+  border-radius: 6px;
+  padding: 7px 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.wire-seg-btn:hover,
+.wire-seg-btn.active {
+  border-color: var(--mint);
+  background: rgba(94, 255, 136, 0.22);
+  color: var(--mint);
+  transform: translateY(-2px);
+  box-shadow: 0 0 14px rgba(94, 255, 136, 0.2);
+}
+
+.wire-detail-box {
+  background: #030709;
+  border: 1px solid rgba(94, 255, 136, 0.18);
+  border-radius: 10px;
+  padding: 14px;
+  color: #c8ded8;
+  line-height: 1.6;
+}
+
+/* 6. FailoverStory Section */
+.failover-section {
+  padding: 96px clamp(16px, 4vw, 56px);
+  background: linear-gradient(180deg, var(--bg-obsidian), #050e11);
+}
+
+.failover-hero-card {
+  position: relative;
+  border-radius: 18px;
+  overflow: hidden;
+  border: 1px solid rgba(94, 255, 136, 0.24);
+  min-height: 430px;
+  display: flex;
+  align-items: flex-end;
+  margin-bottom: 24px;
+}
+
+.failover-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.failover-overlay-copy {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  padding: clamp(24px, 4vw, 44px);
+  background: linear-gradient(180deg, rgba(4, 10, 12, 0.08), rgba(4, 10, 12, 0.94) 72%);
+}
+
+.failover-overlay-copy h2 {
+  margin: 0 0 10px;
+  font-size: clamp(1.8rem, 3.2vw, 2.7rem);
+  font-weight: 400;
+  color: var(--ink-white);
+}
+
+.failover-overlay-copy p {
+  margin: 0;
+  max-width: 720px;
+  color: #bdd1cd;
+}
+
+.timeline-shell {
+  background: var(--bg-card);
+  border: 1px solid rgba(94, 255, 136, 0.22);
+  border-radius: 16px;
+  padding: 22px;
+}
+
+.timeline-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.timeline-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.timeline-track {
+  height: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 999px;
+  overflow: hidden;
+  margin-bottom: 18px;
+}
+
+.timeline-progress-fill {
+  height: 100%;
+  width: 20%;
+  background: linear-gradient(90deg, var(--mint-soft), var(--mint));
+  box-shadow: 0 0 14px var(--mint);
+  transition: width 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.timeline-steps {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 12px;
+}
+
+.t-step {
+  text-align: left;
+  background: #081316;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 12px;
+  color: var(--ink-muted);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+  transition: all 0.25s;
+}
+
+.t-step strong {
+  color: var(--ink-white);
+  font-size: 13.5px;
+}
+
+.t-time {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--mint-soft);
+}
+
+.t-step.active {
+  border-color: var(--mint);
+  background: rgba(94, 255, 136, 0.1);
+  box-shadow: 0 0 22px rgba(94, 255, 136, 0.14);
+  transform: translateY(-2px);
+}
+
+/* 7. ChaosLab Section */
+.chaos-section {
+  padding: 96px clamp(16px, 4vw, 56px);
+  background: linear-gradient(180deg, #050e11, #040a0c);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.chaos-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+  align-items: start;
+  margin-bottom: 28px;
+}
+
+.mutant-list {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+.mutant-btn {
+  text-align: left;
+  background: #081316;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 12px;
+  color: var(--ink-white);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: all 0.2s;
+}
+
+.mutant-btn:hover {
+  border-color: rgba(94, 255, 136, 0.48);
+}
+
+.mutant-btn.active {
+  border-color: var(--mint);
+  background: rgba(94, 255, 136, 0.1);
+}
+
+.mutant-btn code {
+  font-size: 11px;
+  word-break: break-word;
+}
+
+.chaos-art-card {
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid rgba(94, 255, 136, 0.22);
+  margin-bottom: 14px;
+}
+
+.chaos-img {
+  width: 100%;
+  display: block;
+  max-height: 280px;
+  object-fit: cover;
+}
+
+.mutant-detail-card {
+  background: #081316;
+  border: 1px solid rgba(94, 255, 136, 0.24);
+  border-radius: 14px;
+  padding: 18px;
+}
+
+.threat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+}
+
+.threat-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 16px;
+}
+
+.threat-card h4 {
+  margin: 8px 0 6px;
+  font-size: 15.5px;
+  color: var(--ink-white);
+}
+
+.threat-card p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+/* 10. FAQ / ADRs Section */
+.faq-section {
+  padding: 96px clamp(16px, 4vw, 56px);
+  background: var(--bg-obsidian);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.faq-list {
+  max-width: 920px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.faq-item {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  overflow: hidden;
+  transition: border-color 0.25s;
+}
+
+.faq-item.open {
+  border-color: rgba(94, 255, 136, 0.45);
+}
+
+.faq-q {
+  width: 100%;
+  background: transparent;
+  border: none;
+  color: var(--ink-white);
+  padding: 18px 20px;
+  font-family: var(--font-sans);
+  font-size: 16px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+}
+
+.faq-chev {
+  font-family: var(--font-mono);
+  font-size: 20px;
+  color: var(--mint);
+  transition: transform 0.25s ease;
+}
+
+.faq-item.open .faq-chev {
+  transform: rotate(45deg);
+}
+
+.faq-a {
+  max-height: 0;
+  overflow: hidden;
+  transition: max-height 0.36s cubic-bezier(0.16, 1, 0.3, 1), padding 0.3s ease;
+  padding: 0 20px;
+}
+
+.faq-item.open .faq-a {
+  max-height: 260px;
+  padding: 0 20px 18px;
+}
+
+.faq-a p {
+  margin: 0;
+  font-size: 14.5px;
+  color: #b4cac6;
+  line-height: 1.6;
+}
+
 @media (max-width: 960px) {
   .hero-grid,
   .cluster-topology,
   .probe-controls,
+  .wire-grid,
+  .timeline-steps,
+  .chaos-grid,
+  .mutant-list,
+  .threat-grid,
   .bento-grid,
   .impact-stats,
   .footer-bottom {

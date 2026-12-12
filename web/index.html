@@ -19,11 +19,14 @@
     <div class="telemetry-progress" id="scrollProgress"></div>
     <nav class="telemetry-crumbs" aria-label="Section index">
       <a href="#hero" class="crumb active" data-section="hero">Index.page</a>
-      <a href="#fault-probe" class="crumb" data-section="fault-probe">FaultProbe.section</a>
-      <a href="#quorum-core" class="crumb" data-section="quorum-core">QuorumCore.section</a>
-      <a href="#architecture" class="crumb" data-section="architecture">SeeProveAct.section</a>
-      <a href="#platform" class="crumb" data-section="platform">Platform.section</a>
-      <a href="#use-cases" class="crumb" data-section="use-cases">Benchmarks.section</a>
+      <a href="#fault-probe" class="crumb" data-section="fault-probe">FaultProbe</a>
+      <a href="#quorum-core" class="crumb" data-section="quorum-core">QuorumCore</a>
+      <a href="#binary-wire" class="crumb" data-section="binary-wire">BinaryWire</a>
+      <a href="#architecture" class="crumb" data-section="architecture">SeeProveAct</a>
+      <a href="#failover-story" class="crumb" data-section="failover-story">Failover</a>
+      <a href="#chaos-lab" class="crumb" data-section="chaos-lab">ChaosLab</a>
+      <a href="#platform" class="crumb" data-section="platform">Benchmarks</a>
+      <a href="#faq-adr" class="crumb" data-section="faq-adr">ADRs</a>
     </nav>
     <div class="telemetry-right">
       <span class="release-chip"><span class="pulse-dot"></span>v0.2.0 · commit b90c918</span>
@@ -62,11 +65,11 @@
       <span>QuorumDB</span>
     </a>
     <div class="dock-links">
-      <a href="#architecture">Storage</a>
-      <a href="#fault-probe">Raft Engine</a>
+      <a href="#binary-wire">Binary Spec</a>
+      <a href="#failover-story">Failover</a>
+      <a href="#chaos-lab">Simulator</a>
       <a href="#platform">Telemetry</a>
-      <a href="#use-cases">Benchmarks</a>
-      <a href="#release">v0.2.0</a>
+      <a href="#faq-adr">ADRs &amp; FAQ</a>
     </div>
     <div class="dock-cta-group">
       <button type="button" class="dock-login-btn" id="openSpecsModalBtn">
@@ -131,7 +134,7 @@
               <span class="plus-badge">+</span>
               <span>Launch Failover Probe</span>
             </a>
-            <a href="#platform" class="btn-outline">Inspect Measured Baselines</a>
+            <a href="#binary-wire" class="btn-outline">Inspect Binary Wire Spec</a>
           </div>
           <div class="hero-terminal-preview mono-xs">
             <div class="term-mini-bar">
@@ -171,7 +174,7 @@
           <p class="eyebrow">INTERACTIVE FAULT &amp; RECOVERY SANDBOX</p>
           <h2 class="section-heading-light">What breaks when a leader dies mid-batch?</h2>
           <p class="section-sub-muted">
-            Trigger real QuorumDB protocol scenarios—or query local cluster artifacts served by
+            Trigger real QuorumDB protocol scenarios—or inspect live artifact reports served by
             <code>scripts/serve_ui.py</code>—to observe WAL CRC32C framing, Raft term election,
             and idempotent <code>RequestId</code> deduplication against the <code>LedgerOracle</code>.
           </p>
@@ -302,7 +305,40 @@
       </div>
     </section>
 
-    <!-- 4. STACKED PIXEL-SHADER ARCHITECTURE CARDS -->
+    <!-- 4. INTERACTIVE BINARY DISK & WIRE FORMAT DISSECTOR -->
+    <section class="wire-section" id="binary-wire" data-section="binary-wire">
+      <div class="wire-shell">
+        <div class="wire-grid">
+          <div class="wire-visual spotlight-card" data-reveal="up">
+            <img src="assets/quorum-wal-anatomy.jpg" alt="Cutaway obsidian glass vault revealing glowing neon-emerald ledger planes and checksum rings" class="wire-img parallax-img" />
+            <div class="wire-caption mono-xs">
+              <span>DIRECTORY LAYOUT: LOCK · MANIFEST · wal-&lt;gen&gt;.log · sst-&lt;id&gt;.sst</span>
+              <span class="t-ok">LITTLE-ENDIAN · PRE-ALLOC BOUNDS CHECKED</span>
+            </div>
+          </div>
+
+          <div class="wire-dissector spotlight-card" data-reveal="up" style="--delay:0.1s">
+            <p class="eyebrow">ON-DISK &amp; RAFT PERSISTENCE CONTRACT</p>
+            <h2 class="wire-title">Inspect Every Byte Before Allocation</h2>
+            <p class="wire-sub">
+              Every frame validates magic headers, format version, bounds (<code>4 KiB</code> key / <code>1 MiB</code> value), and trailing <code>CRC32C</code> checksum before touching memory.
+            </p>
+
+            <div class="wire-tabs" role="tablist" aria-label="Binary Formats">
+              <button type="button" class="wire-tab active" data-format="qwal">QWAL v1 Frame</button>
+              <button type="button" class="wire-tab" data-format="qsst">QSST 44B Footer</button>
+              <button type="button" class="wire-tab" data-format="qman">QMAN Manifest</button>
+              <button type="button" class="wire-tab" data-format="qrft">QRFT Raft State</button>
+            </div>
+
+            <div class="wire-segments" id="wireSegments"></div>
+            <div class="wire-detail-box mono-xs" id="wireDetailBox"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. STACKED PIXEL-SHADER ARCHITECTURE CARDS -->
     <section class="trio-section" id="architecture" data-section="architecture">
       <!-- Card 1 -->
       <article class="trio-card spotlight-card" data-reveal="up">
@@ -417,7 +453,112 @@
       </article>
     </section>
 
-    <!-- 5. PLATFORM HARDWARE SHOWCASE & LIVE BENCHMARK EXPLORER -->
+    <!-- 6. LIVE SEC FAILOVER & CROSS-CLUSTER RESTORE WALKTHROUGH -->
+    <section class="failover-section" id="failover-story" data-section="failover-story">
+      <div class="failover-shell">
+        <div class="failover-hero-card spotlight-card" data-reveal="up">
+          <img src="assets/quorum-failover-bridge.jpg" alt="Three server monoliths with one killed node dimmed in crimson and two surviving nodes locked on a neon-green quorum optical bridge" class="failover-img parallax-img" />
+          <div class="failover-overlay-copy">
+            <p class="eyebrow">MANDATORY V2.0 END-TO-END DEMO · REAL SEC EDGAR DATA</p>
+            <h2>Kill the Leader. Keep the Quorum. Zero Lost Filings.</h2>
+            <p>
+              Step through the measured execution trace from <code>scripts/run_full_v2_demo.py</code>:
+              <code>200</code> real SEC EDGAR filings replicated across 3 nodes, leader <code>SIGKILL</code> during an active transfer,
+              <code>316.17 ms</code> re-election, <code>RequestId</code> outcome resolution, and CRC32C snapshot restore into Cluster B.
+            </p>
+          </div>
+        </div>
+
+        <div class="timeline-shell spotlight-card" data-reveal="up" style="--delay:0.1s">
+          <div class="timeline-head">
+            <span class="mono-xs">LIVE FAILOVER EXECUTION TIMELINE (MEASURED RUN)</span>
+            <div class="timeline-actions">
+              <button type="button" class="mini-btn" id="playTimelineBtn">▶ Play Walkthrough</button>
+              <button type="button" class="mini-btn" id="nextTimelineBtn">Step Next →</button>
+            </div>
+          </div>
+          <div class="timeline-track">
+            <div class="timeline-progress-fill" id="timelineProgressFill"></div>
+          </div>
+          <div class="timeline-steps" id="timelineSteps">
+            <button type="button" class="t-step active" data-step="0">
+              <span class="t-time">T + 274.87 ms</span>
+              <strong>Initial Leader Elected</strong>
+              <span>Node 1 wins Term 1 quorum &amp; commits no-op entry.</span>
+            </button>
+            <button type="button" class="t-step" data-step="1">
+              <span class="t-time">T + 286.4 ms</span>
+              <strong>200 SEC Filings Committed</strong>
+              <span>10 atomic <code>OpTag::Batch</code> frames persisted across quorum; ambiguous tx proposed.</span>
+            </button>
+            <button type="button" class="t-step" data-step="2">
+              <span class="t-time">T + 288.0 ms</span>
+              <strong>Leader 1 SIGKILL</strong>
+              <span>Process terminated before client observes ack; Nodes 2 &amp; 3 detect heartbeat timeout.</span>
+            </button>
+            <button type="button" class="t-step" data-step="3">
+              <span class="t-time">T + 316.17 ms</span>
+              <strong>Node 2 Re-Elected + Retry</strong>
+              <span>Surviving quorum elects Node 2; SDK resolves <code>RequestId</code> as <code>Committed(seq=11)</code> at <code>317.08 ms</code>.</span>
+            </button>
+            <button type="button" class="t-step" data-step="4">
+              <span class="t-time">VERIFY OK</span>
+              <strong>Cross-Cluster Snapshot Match</strong>
+              <span>Exported digest <code>bc9b9eb7:212</code> restored cleanly into fresh Cluster B (<code>201/201</code> keys verified).</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7. DETERMINISTIC CHAOS LAB & THREAT MODEL -->
+    <section class="chaos-section" id="chaos-lab" data-section="chaos-lab">
+      <div class="chaos-shell">
+        <div class="chaos-grid">
+          <div class="chaos-left" data-reveal="up">
+            <p class="eyebrow">SIMULATED ADVERSARIAL FAULT MATRIX</p>
+            <h2 class="section-heading-light">Six Seeded Bug Families Challenged Deterministically</h2>
+            <p class="section-sub-muted" style="margin-bottom:22px;">
+              Select any injected protocol mutant below to see the safety defect it models, the exact oracle invariant it violates, and how our delta trace minimizer shrinks 140-event failures down to minimal reproducers.
+            </p>
+            <div class="mutant-list" id="mutantList"></div>
+          </div>
+
+          <div class="chaos-right" data-reveal="up" style="--delay:0.1s">
+            <div class="chaos-art-card spotlight-card">
+              <img src="assets/quorum-sim-lab.jpg" alt="Obsidian glass prism refracting emerald probability waves and fault tree paths" class="chaos-img parallax-img" />
+            </div>
+            <div class="mutant-detail-card spotlight-card" id="mutantDetailCard"></div>
+          </div>
+        </div>
+
+        <!-- Threat & Durability Contracts Strip -->
+        <div class="threat-grid" data-reveal="up">
+          <div class="threat-card spotlight-card">
+            <span class="mono-xs t-ok">TRUST BOUNDARY 01</span>
+            <h4>Pre-Allocation Bounds</h4>
+            <p>Every decoder checks magic, format version, and <code>4 KiB</code> key / <code>1 MiB</code> value limits before allocating buffers.</p>
+          </div>
+          <div class="threat-card spotlight-card">
+            <span class="mono-xs t-ok">TRUST BOUNDARY 02</span>
+            <h4>Zero Unsafe Code</h4>
+            <p>All 5 workspace crates enforce <code>#![forbid(unsafe_code)]</code> and compile under <code>clippy -D warnings</code>.</p>
+          </div>
+          <div class="threat-card spotlight-card">
+            <span class="mono-xs t-ok">TRUST BOUNDARY 03</span>
+            <h4>Constant-Time Auth</h4>
+            <p>Both client RPCs and peer-to-peer Raft frames enforce constant-time <code>ct_eq</code> token checks before state transitions.</p>
+          </div>
+          <div class="threat-card spotlight-card">
+            <span class="mono-xs t-warn">EXPLICIT LIMITATION</span>
+            <h4>WSL2 VHDX vs NVMe</h4>
+            <p>WSL2 <code>ext4</code> batches <code>fsync</code> through host cache; physical bare-metal NVMe endurance requires dedicated hardware tests.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 8. PLATFORM HARDWARE SHOWCASE & LIVE BENCHMARK EXPLORER -->
     <section class="platform-section" id="platform" data-section="platform">
       <div class="scanline-veil" aria-hidden="true"></div>
       <div class="platform-hero-copy" data-reveal="up">
@@ -453,7 +594,7 @@
       </div>
     </section>
 
-    <!-- 6. USE CASES & RELEASE PROOF GRID -->
+    <!-- 9. USE CASES & RELEASE PROOF GRID -->
     <section class="usecases-section" id="use-cases" data-section="use-cases">
       <div class="section-center-head" data-reveal="up">
         <p class="eyebrow">MODULAR INTERFACES &amp; TOOLING</p>
@@ -530,7 +671,69 @@
       </div>
     </section>
 
-    <!-- 7. PERSPECTIVE MINT FOOTER CTA -->
+    <!-- 10. ARCHITECTURE DECISIONS (ADRs) & HONEST ENGINEERING FAQ -->
+    <section class="faq-section" id="faq-adr" data-section="faq-adr">
+      <div class="faq-shell" data-reveal="up">
+        <div class="section-center-head">
+          <p class="eyebrow">ARCHITECTURE DECISION RECORDS &amp; LIMITATIONS</p>
+          <h2 class="section-heading-light">Engineering Choices &amp; Honest Trade-Offs</h2>
+        </div>
+
+        <div class="faq-list" id="faqList">
+          <div class="faq-item open spotlight-card">
+            <button type="button" class="faq-q" aria-expanded="true">
+              <span>Why build QWAL + SSTables from scratch instead of embedding RocksDB?</span>
+              <span class="faq-chev">+</span>
+            </button>
+            <div class="faq-a">
+              <p>Per ADR-0001 and the Phase 1 specification, the core storage path forbids wrapping existing DB libraries so every durability invariant—record offset validation, crash tail truncation, <code>sync_all()</code> before acknowledgement, and atomic manifest handoff—can be audited directly under <code>#![forbid(unsafe_code)]</code>. <code>RocksDB 9.11.2</code> is used strictly as an external comparison baseline.</p>
+            </div>
+          </div>
+
+          <div class="faq-item spotlight-card">
+            <button type="button" class="faq-q" aria-expanded="false">
+              <span>How did replicated cluster throughput jump 10× on writes and 30× on reads?</span>
+              <span class="faq-chev">+</span>
+            </button>
+            <div class="faq-a">
+              <p>Initial measurements used per-request TCP handshakes (<code>70.93</code> writes/s, <code>84.03</code> reads/s). Adding persistent <code>TCP_NODELAY</code> framed keep-alive loops in <code>quorum-server</code>, per-peer <code>PeerPool</code> connection reuse, and leader endpoint caching in <code>QuorumClient</code> lifted throughput to <strong>729.17 writes/s</strong> and <strong>2,548.19 linearizable reads/s</strong> (2.3× faster reads than the <code>etcd 3.7.4</code> HTTP gateway on the same host).</p>
+            </div>
+          </div>
+
+          <div class="faq-item spotlight-card">
+            <button type="button" class="faq-q" aria-expanded="false">
+              <span>Why do you report a null result for the Eq. 1.1 fault-discovery heuristic?</span>
+              <span class="faq-chev">+</span>
+            </button>
+            <div class="faq-a">
+              <p>Across 30 seeds × 8,400 events/run (<code>180</code> runs per strategy), <code>semantic_obligation_eq1_1</code> detected <code>5/6</code> mutant families (median <code>2,520</code> events) versus <code>random</code> (<code>5/6</code>, median <code>1,540</code> events) and <code>coverage_guided</code> (<code>5/6</code>, median <code>2,100</code> events), with <code>CommitFromPreviousTermDirectly</code> staying <code>0/30</code> across all strategies. Per Spec §1.19, negative results are preserved verbatim without inflating heuristic claims.</p>
+            </div>
+          </div>
+
+          <div class="faq-item spotlight-card">
+            <button type="button" class="faq-q" aria-expanded="false">
+              <span>What safety guarantees apply to ReadIndex reads and RequestId retries?</span>
+              <span class="faq-chev">+</span>
+            </button>
+            <div class="faq-a">
+              <p>Both <code>Get</code> and <code>TxnStatus</code> pass through a Raft <code>ReadIndex</code> quorum heartbeat barrier (<code>with_read_barrier</code>) before reading local state, preventing partitioned or deposed leaders from returning stale values or false <code>UnknownOrExpired</code> answers. Every transaction writes user keys (<code>u:&lt;ns&gt;:&lt;key&gt;</code>) and outcome (<code>o:&lt;req_id&gt;</code>) in one atomic <code>OpTag::Batch</code> WAL record guarded by SHA-256 <code>PayloadHash</code>.</p>
+            </div>
+          </div>
+
+          <div class="faq-item spotlight-card">
+            <button type="button" class="faq-q" aria-expanded="false">
+              <span>What intentional scope limits and unverified items remain in v0.2.0?</span>
+              <span class="faq-chev">+</span>
+            </button>
+            <div class="faq-a">
+              <p>Current boundaries include fixed 3-node membership, serial execution without MVCC multi-version snapshots, manual <code>SnapshotExport</code> / <code>SnapshotRestore</code> rather than log-integrated <code>InstallSnapshot</code>, WSL2 <code>ext4</code> VHDX benchmarking rather than bare-metal NVMe, and unexecuted remote GitHub Actions CI / local Docker Compose boot tests.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 11. PERSPECTIVE MINT FOOTER CTA -->
     <section class="footer-cta-section" id="release" data-section="release">
       <canvas id="perspectiveCanvas" class="perspective-canvas" aria-hidden="true"></canvas>
       <div class="footer-code-ghost ghost-tl mono-xs">impl Engine {<br/>  fn apply_batch(&amp;self, ops: Vec&lt;WriteOp&gt;) -&gt; Result&lt;SequenceNumber&gt;<br/>}</div>
@@ -573,6 +776,7 @@
         </div>
         <div class="footer-col-right">
           <a href="#hero">Top</a>
+          <a href="#binary-wire">Binary Spec</a>
           <a href="#fault-probe">Fault Lab</a>
           <a href="#platform">Baselines</a>
         </div>
