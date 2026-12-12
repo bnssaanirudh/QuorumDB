@@ -32,6 +32,15 @@ pub enum EngineError {
     #[error("engine instance is poisoned due to prior uncertain write/sync failure: {0}")]
     Poisoned(String),
 
+    #[error("not leader; current hint: {0:?}")]
+    NotLeader(Option<u64>),
+
+    #[error("quorum unavailable")]
+    QuorumUnavailable,
+
+    #[error("payload hash mismatch for existing request_id")]
+    PayloadMismatch,
+
     #[error("feature not implemented in current milestone: {0}")]
     NotImplemented(&'static str),
 }

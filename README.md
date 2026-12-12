@@ -1,24 +1,15 @@
-# QuorumDB (`v0.1.0-rc1` — Phase 1 Release Candidate)
+# QuorumDB (`v0.2.0-dev` — Phase 1 + Phase 2–4 Implementation)
 
-Durable single-node LSM key-value storage engine in Rust.
+Replicated transactional key-value database and deterministic fault-space exploration toolkit in Rust.
 
-**Readiness:** Phase 1 Gates `M0`–`M5` implemented and verified on WSL2 Linux (`ext4`); **not production-certified** (single-node local engine; Raft, MVCC, multi-key transactions, and networking belong to Phase 2+).
+## Workspace Crates & Components
 
-## Phase 1 Features Implemented
-
-- **Storage Core (`crates/quorum-core`):**
-  - Exclusive advisory directory lock (`LOCK` via `fs2`).
-  - Little-endian, bounded, CRC32C-checksummed WAL (`wal-<gen>.log`) with `write_all` + `sync_all` + directory `sync_all` before in-memory apply, poison-on-error semantics, and fail-closed corruption detection (only structurally plausible incomplete EOF tail frames are truncated).
-  - Ordered `BTreeMap` memtable with tombstone deletion (`Delete` never conflated with empty `Put`).
-  - Immutable sorted SSTables (`sst-<id>.sst`, `"QSST"` v1) with CRC32C-checksummed data blocks, sparse block index, 44-byte footer, point lookups, and bounded range scans.
-  - Checksummed `MANIFEST` (`"QMAN"` v1) with atomic temp-file `sync_all` -> `rename` -> `sync_dir` publication and WAL generation rotation.
-  - Manual full compaction (`Engine::compact`) merging active SSTables by newest sequence while preserving tombstones by default.
-  - `#![forbid(unsafe_code)]` across all three workspace crates.
-- **CLI (`quorum` in `crates/quorum-cli`):** `init`, `put`, `get`, `delete`, `scan`, `flush`, `compact`, `verify`, `stats`, `--db <path>`, `--json`, `--encoding <utf8|hex|base64>`, documented exit codes (`0`, `2`, `3`, `4`, `5`).
-- **Real-Data & Benchmark Harness (`crates/quorum-bench` + `scripts/`):**
-  - `scripts/fetch_sec_edgar.py` + `quorum-bench ingest-sec` (1,000 real SEC EDGAR metadata records verified against `BTreeMap` oracle).
-  - `scripts/fetch_twitter_trace.py` + `quorum-bench replay-trace` (real `twitter/cache-trace` `cluster026` production-derived trace replay).
-  - `quorum-bench bench` for multi-repetition `p50`/`p95`/`p99` latency, throughput, peak RSS, and storage amplification.
+- **`crates/quorum-core`** — Durable single-node LSM storage engine (`LOCK`, CRC32C WAL `"QWAL"` v1 with atomic `Batch` frames, `BTreeMap` memtable, sorted SSTables `"QSST"` v1 with streaming `SstRangeIter` and cached handle, atomic `MANIFEST` `"QMAN"` v1, streaming k-way compaction), deterministic `env` traits, fixed 3-node Raft consensus (`ReadIndex` quorum-barrier reads), and `TxnEngine` (`RequestId` + SHA-256 `PayloadHash` atomic outcome table).
+- **`crates/quorum-cli`** (`quorum`) — Single-node CLI (`init`, `put`, `get`, `delete`, `scan`, `flush`, `compact`, `verify`, `stats`) with `--encoding utf8|hex|base64`, `--json`, and documented exit codes (`0`, `2`, `3`, `4`, `5`).
+- **`crates/quorum-server`** (`quorum-server`) — Networked 3-node Raft + `TxnEngine` TCP server with optional token auth, HTTP `/health` and `/metrics`, and `SnapshotExport` / `SnapshotRestore`.
+- **`crates/quorum-sim`** (`quorum-sim`) — Deterministic discrete-event cluster simulator, independent ledger oracle, trace minimizer, and equal-budget mutant fault-discovery campaign implementing Eq. `1.1` ($\sigma(h), p(h) \propto (1 + n_{\sigma(h)})^{-1/2}$).
+- **`crates/quorum-bench`** (`quorum-bench`) — SEC EDGAR ingestion, Twitter `cluster026` trace replay, and multi-repetition benchmark runner.
+- **`sdk/python/quorumdb`** — Python client SDK with automatic failover retry and `RequestId` outcome resolution.
 
 ## Quickstart (Linux Reference Platform)
 
@@ -28,23 +19,18 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features --locked
 cargo build --release --workspace --locked
 
-./target/release/quorum --db ./demo-db init
-./target/release/quorum --db ./demo-db put example hello
-./target/release/quorum --db ./demo-db get example
-./target/release/quorum --db ./demo-db flush
-./target/release/quorum --db ./demo-db compact
-./target/release/quorum --db ./demo-db verify
-./target/release/quorum --db ./demo-db stats --json
+# Phase 1 single-node demo
+bash scripts/run_demo.sh
+
+# Phase 2B live 3-node cluster + Python SDK leader-kill failover E2E
+python3 scripts/test_python_sdk_cluster.py
+
+# Phase 4 equal-budget mutant fault-discovery campaign
+./target/release/quorum-sim campaign --seeds 15 --budget-events 8400 --report artifacts/p4_fault_discovery_report.json
 ```
 
-## Documentation
+## Remaining External / Unverified Items
 
-- [Phase 1 Execution Plan](docs/spec/QuorumDB_Phase1_Antigravity_Plan.md)
-- [Architecture & Dependencies](docs/architecture.md)
-- [Disk Format Specification](docs/disk-format.md)
-- [Durability, Crash Ordering & Test Matrix](docs/durability.md)
-- [Threat Model](docs/threat-model.md)
-- [Data Sources & Provenance](docs/data-sources.md)
-- [Benchmark Method](docs/benchmark-method.md)
-- [Operations Runbook](docs/runbook.md)
-- [Security Policy](SECURITY.md)
+- **GitHub Remote CI:** `.github/workflows/ci.yml` and `release.yml` have not been pushed to a remote repository yet.
+- **External Baselines:** No `rocksdb` or `etcd` binaries are installed locally in WSL2; comparative throughput against RocksDB/`etcd` remains unmeasured.
+- **Bare-Metal Linux SSD:** Benchmarks ran on WSL2 `ext4` (VHDX-backed host cache).

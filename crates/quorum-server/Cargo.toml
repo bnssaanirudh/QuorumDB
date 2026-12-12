@@ -1,0 +1,23 @@
+[package]
+name = "quorum-server"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Networked three-node Raft server, metrics endpoint, and snapshot admin for QuorumDB"
+
+[[bin]]
+name = "quorum-server"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+crc32c.workspace = true
+quorum-core = { path = "../quorum-core" }
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashSet};
+use std::collections::{BinaryHeap, HashSet};
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -11,10 +11,12 @@ use crate::manifest::{
     MANIFEST_FILE_NAME,
 };
 use crate::memtable::{MemTable, MemValue};
-use crate::sstable::{sst_file_name, write_sstable, SstEntry, SstReader, MAX_BLOCK_BYTES};
+use crate::sstable::{
+    sst_file_name, write_sstable, write_sstable_fallible, SstEntry, SstReader, MAX_BLOCK_BYTES,
+};
 use crate::types::{
     validate_key, validate_options, validate_value, EngineOptions, EngineStats, KeyValue,
-    SequenceNumber, VerifyReport,
+    SequenceNumber, VerifyReport, WriteOp, MAX_SCAN_LIMIT,
 };
 use crate::wal::{
     encode_frame, list_wal_files, recover_wal_file, sync_dir, wal_file_name, RealWalFile, WalOp,
@@ -332,6 +334,7 @@ impl Engine {
             key: key.to_vec(),
             value: value.to_vec(),
         })
+        .map(|_| ())
     }
 
     /// Read the newest visible value across memtable and SSTables (newest to oldest).
@@ -362,6 +365,12 @@ impl Engine {
     pub fn delete(&self, key: &[u8]) -> Result<()> {
         validate_key(key)?;
         self.apply_mutation(WalOp::Delete { key: key.to_vec() })
+            .map(|_| ())
+    }
+
+    /// Persist a deterministic atomic batch of writes/deletes in a single WAL record (Phase 2B).
+    pub fn apply_batch(&self, ops: Vec<WriteOp>) -> Result<SequenceNumber> {
+        self.apply_mutation(WalOp::Batch(ops))
     }
 
     /// Bounded lexicographic range scan over `[start_inclusive, end_exclusive)`.
@@ -380,34 +389,47 @@ impl Engine {
                 return Ok(Vec::new());
             }
         }
-        if limit == 0 {
-            return Err(EngineError::InvalidInput(
-                "scan limit must be >= 1".to_string(),
-            ));
+        if limit == 0 || limit > MAX_SCAN_LIMIT {
+            return Err(EngineError::InvalidInput(format!(
+                "scan limit {limit} must be in 1..={MAX_SCAN_LIMIT}"
+            )));
         }
 
         let guard = self.lock_unpoisoned()?;
-        let mut sources: Vec<Vec<SstEntry>> = Vec::with_capacity(1 + guard.sstables.len());
+        let mut iters: Vec<Box<dyn Iterator<Item = Result<SstEntry>> + '_>> =
+            Vec::with_capacity(1 + guard.sstables.len());
 
-        let mem_entries: Vec<SstEntry> = guard
+        let mem_iter = guard
             .memtable
             .iter()
-            .filter(|(k, _)| {
+            .filter(move |(k, _)| {
                 k.as_slice() >= start_inclusive
                     && end_exclusive.is_none_or(|end| k.as_slice() < end)
             })
-            .map(|(k, v)| SstEntry {
-                key: k.clone(),
-                value: v.clone(),
-            })
-            .collect();
-        sources.push(mem_entries);
+            .map(|(k, v)| {
+                Ok(SstEntry {
+                    key: k.clone(),
+                    value: v.clone(),
+                })
+            });
+        iters.push(Box::new(mem_iter));
 
         for sst in &guard.sstables {
-            sources.push(sst.scan_range(start_inclusive, end_exclusive)?);
+            iters.push(Box::new(sst.iter_range(start_inclusive, end_exclusive)));
         }
 
-        Ok(merge_sorted_sources(sources, limit))
+        let merge = StreamingMergeIter::new(iters)?;
+        let mut out = Vec::with_capacity(limit.min(1024));
+        for item in merge {
+            let (key, val) = item?;
+            if let MemValue::Put { value, .. } = val {
+                out.push(KeyValue { key, value });
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Freeze memtable, write immutable SSTable, rotate WAL, and publish `MANIFEST` durably.
@@ -550,36 +572,33 @@ impl Engine {
             return Ok(());
         }
 
-        // Merge all active SSTables into a single ordered map keeping highest sequence per key.
-        // Tombstones are retained so older deleted versions can never reappear.
-        let mut merged: BTreeMap<Vec<u8>, MemValue> = BTreeMap::new();
-        for sst in &guard.sstables {
-            for entry in sst.scan_range(b"", None)? {
-                match merged.get(&entry.key) {
-                    Some(existing) if existing.sequence() >= entry.value.sequence() => {}
-                    _ => {
-                        merged.insert(entry.key, entry.value);
-                    }
-                }
-            }
-        }
-
-        if merged.is_empty() {
-            return Ok(());
-        }
-
         let new_sst_id = guard.manifest.next_sstable_id;
         let tmp_sst_path = guard.dir.join(format!("tmp.sst.{new_sst_id:08}"));
         let final_sst_path = guard.dir.join(sst_file_name(new_sst_id));
         let _ = std::fs::remove_file(&tmp_sst_path);
 
         fire_hook(&mut guard, Failpoint::TempTableWrite)?;
-        let meta = match write_sstable(
-            &tmp_sst_path,
-            new_sst_id,
-            merged.iter(),
-            guard.options.sstable_block_bytes,
-        ) {
+        // Stream sorted entries across all active SSTables without buffering the full DB in RAM,
+        // keeping highest sequence per key and preserving tombstones by default.
+        let meta_res = {
+            let iters: Vec<Box<dyn Iterator<Item = Result<SstEntry>> + '_>> = guard
+                .sstables
+                .iter()
+                .map(|sst| {
+                    Box::new(sst.iter_range(b"", None))
+                        as Box<dyn Iterator<Item = Result<SstEntry>> + '_>
+                })
+                .collect();
+            StreamingMergeIter::new(iters).and_then(|merge| {
+                write_sstable_fallible(
+                    &tmp_sst_path,
+                    new_sst_id,
+                    merge,
+                    guard.options.sstable_block_bytes,
+                )
+            })
+        };
+        let meta = match meta_res {
             Ok(meta) => meta,
             Err(err) => {
                 guard.poisoned = true;
@@ -720,7 +739,7 @@ impl Engine {
         Ok(())
     }
 
-    fn apply_mutation(&self, op: WalOp) -> Result<()> {
+    fn apply_mutation(&self, op: WalOp) -> Result<SequenceNumber> {
         let mut guard = self.lock_unpoisoned()?;
         let next_seq = guard.last_sequence.checked_add(1).ok_or_else(|| {
             EngineError::InvalidInput("sequence number overflow at u64::MAX".to_string())
@@ -753,7 +772,7 @@ impl Engine {
         guard.last_sequence = next_seq;
         guard.wal_bytes = guard.wal_bytes.saturating_add(frame.len() as u64);
         apply_wal_op(&mut guard.memtable, next_seq, record.op);
-        Ok(())
+        Ok(next_seq)
     }
 
     fn lock_unpoisoned(&self) -> Result<std::sync::MutexGuard<'_, EngineInner>> {
@@ -840,78 +859,113 @@ fn apply_wal_op(memtable: &mut MemTable, seq: SequenceNumber, op: WalOp) {
         WalOp::Delete { key } => {
             memtable.apply(key, MemValue::Delete { sequence: seq });
         }
-    }
-}
-
-fn merge_sorted_sources(sources: Vec<Vec<SstEntry>>, limit: usize) -> Vec<KeyValue> {
-    #[derive(Eq, PartialEq)]
-    struct Cursor {
-        key: Vec<u8>,
-        rev_seq: Reverse<SequenceNumber>,
-        src_idx: usize,
-        item_idx: usize,
-    }
-
-    impl Ord for Cursor {
-        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-            other
-                .key
-                .cmp(&self.key)
-                .then_with(|| other.rev_seq.cmp(&self.rev_seq))
-                .then_with(|| self.src_idx.cmp(&other.src_idx))
-        }
-    }
-
-    impl PartialOrd for Cursor {
-        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-            Some(self.cmp(other))
-        }
-    }
-
-    let mut heap = BinaryHeap::new();
-    for (src_idx, entries) in sources.iter().enumerate() {
-        if let Some(first) = entries.first() {
-            heap.push(Cursor {
-                key: first.key.clone(),
-                rev_seq: Reverse(first.value.sequence()),
-                src_idx,
-                item_idx: 0,
-            });
-        }
-    }
-
-    let mut out = Vec::with_capacity(limit.min(1024));
-    let mut last_seen_key: Option<Vec<u8>> = None;
-
-    while let Some(cur) = heap.pop() {
-        let entry = &sources[cur.src_idx][cur.item_idx];
-        let next_idx = cur.item_idx + 1;
-        if let Some(next_entry) = sources[cur.src_idx].get(next_idx) {
-            heap.push(Cursor {
-                key: next_entry.key.clone(),
-                rev_seq: Reverse(next_entry.value.sequence()),
-                src_idx: cur.src_idx,
-                item_idx: next_idx,
-            });
-        }
-
-        if last_seen_key.as_ref().is_some_and(|k| k == &cur.key) {
-            continue;
-        }
-        last_seen_key = Some(cur.key.clone());
-
-        if let MemValue::Put { value, .. } = &entry.value {
-            out.push(KeyValue {
-                key: entry.key.clone(),
-                value: value.clone(),
-            });
-            if out.len() >= limit {
-                break;
+        WalOp::Batch(ops) => {
+            for sub in ops {
+                match sub {
+                    WriteOp::Put { key, value } => {
+                        memtable.apply(
+                            key,
+                            MemValue::Put {
+                                sequence: seq,
+                                value,
+                            },
+                        );
+                    }
+                    WriteOp::Delete { key } => {
+                        memtable.apply(key, MemValue::Delete { sequence: seq });
+                    }
+                }
             }
         }
     }
+}
 
-    out
+#[derive(Eq, PartialEq)]
+struct MergeCursor {
+    key: Vec<u8>,
+    rev_seq: Reverse<SequenceNumber>,
+    src_idx: usize,
+    value: MemValue,
+}
+
+impl Ord for MergeCursor {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        other
+            .key
+            .cmp(&self.key)
+            .then_with(|| other.rev_seq.cmp(&self.rev_seq))
+            .then_with(|| self.src_idx.cmp(&other.src_idx))
+    }
+}
+
+impl PartialOrd for MergeCursor {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Streaming k-way merge iterator emitting each unique key once with its highest sequence.
+struct StreamingMergeIter<'a> {
+    iters: Vec<Box<dyn Iterator<Item = Result<SstEntry>> + 'a>>,
+    heap: BinaryHeap<MergeCursor>,
+    last_seen_key: Option<Vec<u8>>,
+    failed: bool,
+}
+
+impl<'a> StreamingMergeIter<'a> {
+    fn new(mut iters: Vec<Box<dyn Iterator<Item = Result<SstEntry>> + 'a>>) -> Result<Self> {
+        let mut heap = BinaryHeap::with_capacity(iters.len());
+        for (src_idx, iter) in iters.iter_mut().enumerate() {
+            if let Some(first_res) = iter.next() {
+                let first = first_res?;
+                heap.push(MergeCursor {
+                    key: first.key,
+                    rev_seq: Reverse(first.value.sequence()),
+                    src_idx,
+                    value: first.value,
+                });
+            }
+        }
+        Ok(Self {
+            iters,
+            heap,
+            last_seen_key: None,
+            failed: false,
+        })
+    }
+}
+
+impl Iterator for StreamingMergeIter<'_> {
+    type Item = Result<(Vec<u8>, MemValue)>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
+        while let Some(cur) = self.heap.pop() {
+            if let Some(next_res) = self.iters[cur.src_idx].next() {
+                match next_res {
+                    Ok(next_entry) => self.heap.push(MergeCursor {
+                        key: next_entry.key,
+                        rev_seq: Reverse(next_entry.value.sequence()),
+                        src_idx: cur.src_idx,
+                        value: next_entry.value,
+                    }),
+                    Err(err) => {
+                        self.failed = true;
+                        return Some(Err(err));
+                    }
+                }
+            }
+
+            if self.last_seen_key.as_ref().is_some_and(|k| k == &cur.key) {
+                continue;
+            }
+            self.last_seen_key = Some(cur.key.clone());
+            return Some(Ok((cur.key, cur.value)));
+        }
+        None
+    }
 }
 
 fn find_orphan_files(

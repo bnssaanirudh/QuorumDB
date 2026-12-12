@@ -17,6 +17,8 @@ Thumbs.db
 /artifacts/*.log
 /artifacts/*.csv
 /artifacts/*.json
+/artifacts/*.tar.gz
+/artifacts/*.sha256
 !/artifacts/README.md
 
 # Runtime database files

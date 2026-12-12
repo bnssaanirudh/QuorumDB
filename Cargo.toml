@@ -4,6 +4,8 @@ members = [
     "crates/quorum-core",
     "crates/quorum-cli",
     "crates/quorum-bench",
+    "crates/quorum-server",
+    "crates/quorum-sim",
 ]
 
 [workspace.package]

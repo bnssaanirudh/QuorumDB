@@ -1,6 +1,9 @@
+use std::borrow::Borrow;
+use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use crate::error::{EngineError, Result};
 use crate::memtable::MemValue;
@@ -39,7 +42,7 @@ pub struct SstMetadata {
 pub struct SstReader {
     id: u64,
     file_name: String,
-    path: std::path::PathBuf,
+    file: Arc<Mutex<File>>,
     min_seq: SequenceNumber,
     max_seq: SequenceNumber,
     file_bytes: u64,
@@ -50,7 +53,7 @@ pub fn sst_file_name(id: u64) -> String {
     format!("sst-{id:08}.sst")
 }
 
-/// Write a sorted slice of `(key, MemValue)` entries into an SSTable file at `path`.
+/// Write a sorted iterator of `(key, MemValue)` entries into an SSTable file at `path`.
 /// Caller is responsible for staging as a temp file, calling `sync_all`, renaming, and syncing dir.
 pub fn write_sstable<'a, I>(
     path: &Path,
@@ -60,6 +63,26 @@ pub fn write_sstable<'a, I>(
 ) -> Result<SstMetadata>
 where
     I: IntoIterator<Item = (&'a Vec<u8>, &'a MemValue)>,
+{
+    write_sstable_fallible(
+        path,
+        id,
+        entries.into_iter().map(|(k, v)| Ok((k.as_slice(), v))),
+        target_block_bytes,
+    )
+}
+
+/// Streaming SSTable writer accepting fallible `(key, MemValue)` items (used by streaming compaction).
+pub fn write_sstable_fallible<I, K, V>(
+    path: &Path,
+    id: u64,
+    entries: I,
+    target_block_bytes: usize,
+) -> Result<SstMetadata>
+where
+    I: IntoIterator<Item = Result<(K, V)>>,
+    K: AsRef<[u8]>,
+    V: Borrow<MemValue>,
 {
     let target_block = target_block_bytes.max(128);
     let mut file = OpenOptions::new()
@@ -79,9 +102,12 @@ where
     let mut min_seq: SequenceNumber = u64::MAX;
     let mut max_seq: SequenceNumber = 0;
     let mut entry_count: u64 = 0;
-    let mut prev_key: Option<&[u8]> = None;
+    let mut prev_key: Option<Vec<u8>> = None;
 
-    for (key, val) in entries {
+    for item in entries {
+        let (key_ref, val_ref) = item?;
+        let key = key_ref.as_ref();
+        let val = val_ref.borrow();
         validate_key(key)?;
         if let MemValue::Put { value, .. } = val {
             validate_value(value)?;
@@ -93,14 +119,14 @@ where
             ));
         }
 
-        if let Some(prev) = prev_key {
-            if key.as_slice() <= prev {
+        if let Some(prev) = &prev_key {
+            if key <= prev.as_slice() {
                 return Err(EngineError::InvalidInput(
                     "SSTable keys must be strictly sorted and unique".to_string(),
                 ));
             }
         }
-        prev_key = Some(key.as_slice());
+        prev_key = Some(key.to_vec());
 
         min_seq = min_seq.min(seq);
         max_seq = max_seq.max(seq);
@@ -130,7 +156,7 @@ where
         }
 
         if block_first_key.is_none() {
-            block_first_key = Some(key.clone());
+            block_first_key = Some(key.to_vec());
         }
         block_buf.extend_from_slice(&seq.to_le_bytes());
         block_buf.push(op_tag);
@@ -383,7 +409,7 @@ impl SstReader {
         Ok(Self {
             id,
             file_name,
-            path,
+            file: Arc::new(Mutex::new(file)),
             min_seq,
             max_seq,
             file_bytes,
@@ -428,44 +454,36 @@ impl SstReader {
         Ok(None)
     }
 
-    /// Read all entries from blocks whose key span may intersect `[start_inclusive, end_exclusive)`.
-    pub fn scan_range(
-        &self,
-        start_inclusive: &[u8],
-        end_exclusive: Option<&[u8]>,
-    ) -> Result<Vec<SstEntry>> {
-        if self.index.is_empty() {
-            return Ok(Vec::new());
-        }
-        let start_block = if start_inclusive.is_empty() {
+    /// Lazy block-by-block range iterator over `[start_inclusive, end_exclusive)`.
+    pub fn iter_range<'a>(
+        &'a self,
+        start_inclusive: &'a [u8],
+        end_exclusive: Option<&'a [u8]>,
+    ) -> SstRangeIter<'a> {
+        let start_block = if self.index.is_empty() || start_inclusive.is_empty() {
             0
         } else {
             self.index
                 .partition_point(|entry| entry.first_key.as_slice() <= start_inclusive)
                 .saturating_sub(1)
         };
-
-        let mut out = Vec::new();
-        for block_idx in start_block..self.index.len() {
-            if let Some(end) = end_exclusive {
-                if self.index[block_idx].first_key.as_slice() >= end {
-                    break;
-                }
-            }
-            let entries = self.read_block(block_idx)?;
-            for entry in entries {
-                if entry.key.as_slice() < start_inclusive {
-                    continue;
-                }
-                if let Some(end) = end_exclusive {
-                    if entry.key.as_slice() >= end {
-                        return Ok(out);
-                    }
-                }
-                out.push(entry);
-            }
+        SstRangeIter {
+            reader: self,
+            next_block: start_block,
+            buffer: VecDeque::new(),
+            start_inclusive,
+            end_exclusive,
+            done: self.index.is_empty(),
         }
-        Ok(out)
+    }
+
+    /// Read all entries from blocks whose key span may intersect `[start_inclusive, end_exclusive)`.
+    pub fn scan_range(
+        &self,
+        start_inclusive: &[u8],
+        end_exclusive: Option<&[u8]>,
+    ) -> Result<Vec<SstEntry>> {
+        self.iter_range(start_inclusive, end_exclusive).collect()
     }
 
     /// Verify every data block's CRC32C, strict key ordering, and sequence bounds.
@@ -515,22 +533,23 @@ impl SstReader {
 
     fn read_block(&self, idx: usize) -> Result<Vec<SstEntry>> {
         let entry = &self.index[idx];
-        let mut file = File::open(&self.path).map_err(|source| EngineError::Io {
-            op: "open SSTable for block read",
-            source,
-        })?;
-        file.seek(SeekFrom::Start(entry.block_offset))
-            .map_err(|source| EngineError::Io {
-                op: "seek SSTable block",
-                source,
-            })?;
-
         let mut buf = vec![0u8; entry.block_len as usize];
-        file.read_exact(&mut buf)
-            .map_err(|source| EngineError::Io {
-                op: "read SSTable block",
-                source,
-            })?;
+        {
+            let mut file = self
+                .file
+                .lock()
+                .map_err(|_| EngineError::Poisoned("SSTable file mutex poisoned".to_string()))?;
+            file.seek(SeekFrom::Start(entry.block_offset))
+                .map_err(|source| EngineError::Io {
+                    op: "seek SSTable block",
+                    source,
+                })?;
+            file.read_exact(&mut buf)
+                .map_err(|source| EngineError::Io {
+                    op: "read SSTable block",
+                    source,
+                })?;
+        }
 
         let crc_pos = buf.len() - 4;
         let expected_crc = u32::from_le_bytes(buf[crc_pos..].try_into().expect("4 bytes"));
@@ -544,6 +563,60 @@ impl SstReader {
         }
 
         decode_block_entries(&self.file_name, entry.block_offset, &buf[..crc_pos])
+    }
+}
+
+/// Streaming block-by-block iterator over an SSTable range.
+pub struct SstRangeIter<'a> {
+    reader: &'a SstReader,
+    next_block: usize,
+    buffer: VecDeque<SstEntry>,
+    start_inclusive: &'a [u8],
+    end_exclusive: Option<&'a [u8]>,
+    done: bool,
+}
+
+impl Iterator for SstRangeIter<'_> {
+    type Item = Result<SstEntry>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(entry) = self.buffer.pop_front() {
+                if entry.key.as_slice() < self.start_inclusive {
+                    continue;
+                }
+                if let Some(end) = self.end_exclusive {
+                    if entry.key.as_slice() >= end {
+                        self.done = true;
+                        self.buffer.clear();
+                        return None;
+                    }
+                }
+                return Some(Ok(entry));
+            }
+
+            if self.done || self.next_block >= self.reader.index.len() {
+                self.done = true;
+                return None;
+            }
+            if let Some(end) = self.end_exclusive {
+                if self.reader.index[self.next_block].first_key.as_slice() >= end {
+                    self.done = true;
+                    return None;
+                }
+            }
+
+            match self.reader.read_block(self.next_block) {
+                Ok(entries) => {
+                    self.next_block += 1;
+                    self.buffer = entries.into();
+                }
+                Err(err) => {
+                    self.done = true;
+                    return Some(Err(err));
+                }
+            }
+        }
     }
 }
 
@@ -697,6 +770,13 @@ fn decode_block_entries(file_name: &str, block_offset: u64, data: &[u8]) -> Resu
                 value: data[pos..pos + val_len].to_vec(),
             },
             OpTag::Delete => MemValue::Delete { sequence: seq },
+            OpTag::Batch => {
+                return Err(EngineError::Corruption {
+                    file: file_name.to_string(),
+                    offset: block_offset + pos as u64,
+                    detail: "unexpected WAL Batch tag inside SSTable block".to_string(),
+                });
+            }
         };
         pos += val_len;
         entries.push(SstEntry { key, value });

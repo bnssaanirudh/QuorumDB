@@ -322,12 +322,14 @@ fn run(cli: Cli) -> Result<(), EngineError> {
 
 fn error_exit_code(err: &EngineError) -> ExitCode {
     match err {
-        EngineError::InvalidInput(_) => ExitCode::from(2),
+        EngineError::InvalidInput(_) | EngineError::PayloadMismatch => ExitCode::from(2),
         EngineError::BusyLock => ExitCode::from(3),
         EngineError::Corruption { .. } | EngineError::UnsupportedFormat { .. } => ExitCode::from(4),
-        EngineError::Io { .. } | EngineError::Poisoned(_) | EngineError::NotImplemented(_) => {
-            ExitCode::from(5)
-        }
+        EngineError::Io { .. }
+        | EngineError::Poisoned(_)
+        | EngineError::NotLeader(_)
+        | EngineError::QuorumUnavailable
+        | EngineError::NotImplemented(_) => ExitCode::from(5),
     }
 }
 

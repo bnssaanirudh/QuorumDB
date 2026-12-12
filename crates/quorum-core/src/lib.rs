@@ -11,11 +11,14 @@
 #![forbid(unsafe_code)]
 
 pub mod engine;
+pub mod env;
 pub mod error;
 pub mod lock;
 pub mod manifest;
 pub mod memtable;
+pub mod raft;
 pub mod sstable;
+pub mod txn;
 pub mod types;
 pub mod wal;
 

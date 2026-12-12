@@ -8,11 +8,24 @@ pub const MAX_KEY_BYTES: usize = 4 * 1024;
 /// Maximum allowed value size in bytes (1 MiB; Section 3).
 pub const MAX_VALUE_BYTES: usize = 1024 * 1024;
 
-/// Maximum entries returned by a single bounded scan unless overridden by caller within cap.
+/// Default scan limit helper constant; callers may request up to [`MAX_SCAN_LIMIT`].
 pub const DEFAULT_SCAN_LIMIT: usize = 10_000;
+
+/// Maximum entries allowed in a single bounded `scan` call.
+pub const MAX_SCAN_LIMIT: usize = 1_000_000;
+
+/// Maximum operations inside one atomic write batch (Section 1.1).
+pub const MAX_BATCH_OPS: usize = 256;
 
 /// Monotonic mutation sequence number persisted across database reopens.
 pub type SequenceNumber = u64;
+
+/// Single key mutation inside an atomic batch (Phase 2B).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WriteOp {
+    Put { key: Vec<u8>, value: Vec<u8> },
+    Delete { key: Vec<u8> },
+}
 
 /// Single key-value entry returned by bounded scans.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
