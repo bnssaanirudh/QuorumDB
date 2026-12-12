@@ -31,6 +31,10 @@ python3 scripts/run_full_v2_demo.py
 # Matched baselines (RocksDB 9.11.2 & etcd 3.7.4)
 python3 scripts/bench_etcd_cluster.py
 
+# Interactive Web Console & Flagship Landing Page (reads artifacts/*.json)
+python3 scripts/serve_ui.py --port 8080
+# Open http://127.0.0.1:8080/
+
 # Phase 4 equal-budget 30-seed mutant fault-discovery campaign
 ./target/release/quorum-sim campaign --seeds 30 --budget-events 8400 --report artifacts/p4_fault_discovery_30seeds.json
 ```
