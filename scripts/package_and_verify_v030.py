@@ -68,7 +68,10 @@ def main() -> int:
         (ROOT / "artifacts" / sub).mkdir(parents=True, exist_ok=True)
 
     meta = {
-        "base_git_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+        "release_version": "v0.3.0",
+        "edition": "Self-Hosted Developer Edition",
+        "git_head_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+        "git_dirty": bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True).strip()),
         "rustc": subprocess.check_output(["rustc", "-V"], text=True).strip(),
         "os": platform.platform(),
         "cpu_cores": os.cpu_count(),
@@ -84,17 +87,24 @@ def main() -> int:
     r_sec = run_step("g05_tls_rbac", ["cargo", "test", "-p", "quorum-server", "--test", "g05_tls_and_rbac", "--locked"])
     r_sim = run_step("sim_mutants", ["cargo", "test", "-p", "quorum-sim", "--locked"])
     r_all = run_step("full_workspace_test", ["cargo", "test", "--workspace", "--all-features", "--locked"])
+    r_gw = run_step("gateway_e2e", ["cargo", "test", "-p", "quorum-gateway", "--locked"])
     r_rel = run_step("release_build", ["cargo", "build", "--release", "--workspace", "--locked"])
     r_pysdk = run_step("python_sdk_tls_e2e", ["python3", "scripts/test_python_sdk_cluster.py"])
     r_ui = run_step("live_control_plane_e2e", ["python3", "scripts/test_live_control_plane.py"])
+    r_studio = run_step("studio_dev_edition_e2e", ["python3", "scripts/test_studio_and_dev_edition.py"])
+    r_smoke = run_step("ci_fixture_demo", ["python3", "scripts/run_full_v2_demo.py", "--input", "data/fixtures/ci_smoke_records.jsonl", "--max-records", "60", "--output", "/tmp/pkg_v2_demo.json"])
     r_certs = run_step("gen_dev_certs_smoke", [
         "bash", "-lc",
         "python3 scripts/gen_dev_certs.py --out-dir /tmp/v030-cert-smoke --env-out /tmp/v030-env-smoke --nodes 5 && rm -rf /tmp/v030-cert-smoke /tmp/v030-env-smoke",
     ])
+    audit_steps = []
+    if shutil.which("cargo-audit", path=f"{Path.home() / '.cargo/bin'}:{os.environ.get('PATH', '')}"):
+        audit_steps.append(run_step("cargo_audit", ["cargo", "audit", "--deny", "warnings"]))
 
     all_steps = [
         r_fmt, r_clippy, r_pers, r_snap, r_dr, r_lin, r_mem,
-        r_sec, r_sim, r_all, r_rel, r_pysdk, r_ui, r_certs,
+        r_sec, r_sim, r_all, r_gw, r_rel, r_pysdk, r_ui, r_studio, r_smoke, r_certs,
+        *audit_steps,
     ]
     failed_steps = [s["step"] for s in all_steps if s["exit_code"] != 0]
 
@@ -123,10 +133,10 @@ def main() -> int:
     (ROOT / "artifacts/security/security_verification_v030.json").write_text(json.dumps({
         "schema": "quorumdb.v030.security_evidence",
         "meta": meta,
-        "steps": [r_sec, r_pysdk, r_certs],
+        "steps": [r_sec, r_gw, r_pysdk, r_certs, *audit_steps],
         "limitations": [
-            "HTTP /metrics and local serve_ui.py use HTTP+Bearer (terminate TLS via proxy if exposed off localhost).",
-            "Local cargo-audit binary not installed in WSL2; rustsec/audit-check runs in GitHub Actions CI.",
+            "HTTP /metrics, serve_ui.py, and quorum-gateway HTTP listener terminate plaintext HTTP on localhost (terminate TLS at reverse proxy if exposed publicly; upstream gateway->cluster traffic uses mTLS).",
+            "Dependency vulnerability & unmaintained crate check (`cargo audit --locked --deny warnings`) enforced in CI and locally when cargo-audit is installed; rustls-pemfile removed in v0.3.0.",
         ],
     }, indent=2) + "\n")
 
@@ -134,41 +144,55 @@ def main() -> int:
         "schema": "quorumdb.v030.correctness_evidence",
         "meta": meta,
         "steps": [r_lin, r_sim],
-        "limitations": ["Wing & Gong DFS proves strict linearizability over bounded concurrent windows, not unbounded histories."],
+        "limitations": ["Wing & Gong DFS proves strict linearizability over bounded concurrent windows; multi-hour fault coverage recorded separately in sustained_1h_reliability_v030.json."],
     }, indent=2) + "\n")
 
     (ROOT / "artifacts/deployment/deployment_verification_v030.json").write_text(json.dumps({
         "schema": "quorumdb.v030.deployment_evidence",
         "meta": meta,
-        "compose_static_validation_executed_on_host": "docker compose config --quiet (exit 0 for both secure and dev profiles)",
-        "live_docker_daemon_runtime": "BLOCKED locally: Docker Desktop Engine npipe unavailable on audit host; verified in .github/workflows/ci.yml",
-        "steps": [r_ui, r_certs],
+        "compose_static_validation_executed_on_host": "docker compose config --quiet checked in CI (secure, dev, and developer-edition overlays)",
+        "live_docker_daemon_runtime": "Local host com.docker.service stopped without Administrator privilege; live 3-node mTLS Docker Compose failover test executed in GitHub Actions CI (`docker-verify`).",
+        "multi_host_linux_cluster": "Not executed: no separate physical/cloud Linux VMs provisioned in this campaign; validated via independent OS processes & isolated data dirs on single multi-core host.",
+        "steps": [r_ui, r_studio, r_certs],
     }, indent=2) + "\n")
 
-    # Assemble reproducible release archive in artifacts/release/ & artifacts/
-    dist = ROOT / "target/dist_v030_rc1"
+    # Assemble reproducible release archive in artifacts/
+    dist = ROOT / "target/dist_v030"
     if dist.exists():
         shutil.rmtree(dist)
     for sub in (
-        "bin", "sdk/python/quorumdb", "infra/observability", "scripts", "docs/adr", "artifacts"
+        "bin", "sdk/python/quorumdb", "sdk/typescript", "infra/observability", "scripts", "docs/adr", "artifacts"
     ):
         (dist / sub).mkdir(parents=True, exist_ok=True)
 
-    for b in ("quorum", "quorum-bench", "quorum-server", "quorum-sim"):
+    for b in ("quorum", "quorum-bench", "quorum-server", "quorum-gateway", "quorum-sim"):
         shutil.copy2(ROOT / "target/release" / b, dist / "bin" / b)
     shutil.copy2(ROOT / "sdk/python/quorumdb/__init__.py", dist / "sdk/python/quorumdb/__init__.py")
-    for f in ("Dockerfile", "docker-compose.yml", "docker-compose.dev.yml", ".env.example"):
+    shutil.copy2(ROOT / "sdk/python/quorumdb/py.typed", dist / "sdk/python/quorumdb/py.typed")
+    shutil.copy2(ROOT / "sdk/python/pyproject.toml", dist / "sdk/python/pyproject.toml")
+    shutil.copy2(ROOT / "sdk/python/README.md", dist / "sdk/python/README.md")
+    shutil.copy2(ROOT / "sdk/typescript/package.json", dist / "sdk/typescript/package.json")
+    shutil.copy2(ROOT / "sdk/typescript/README.md", dist / "sdk/typescript/README.md")
+    if (ROOT / "sdk/typescript/dist").exists():
+        shutil.copytree(ROOT / "sdk/typescript/dist", dist / "sdk/typescript/dist", dirs_exist_ok=True)
+    for f in ("Dockerfile", "docker-compose.yml", "docker-compose.dev.yml", "docker-compose.developer-edition.yml", ".env.example"):
         shutil.copy2(ROOT / "infra" / f, dist / "infra" / f)
     for p in (ROOT / "infra/observability").glob("*"):
         if p.is_file():
             shutil.copy2(p, dist / "infra/observability" / p.name)
-    for f in ("gen_dev_certs.py", "serve_ui.py"):
+    for f in ("gen_dev_certs.py", "serve_ui.py", "dev_edition.py"):
         shutil.copy2(ROOT / "scripts" / f, dist / "scripts" / f)
+    if (ROOT / "studio").exists():
+        shutil.copytree(ROOT / "studio", dist / "studio", dirs_exist_ok=True)
+    if (ROOT / "web").exists():
+        shutil.copytree(ROOT / "web", dist / "web", dirs_exist_ok=True)
     for f in ("README.md", "LICENSE", "CHANGELOG.md"):
         if (ROOT / f).exists():
             shutil.copy2(ROOT / f, dist / f)
     for p in (ROOT / "docs").glob("*.md"):
         shutil.copy2(p, dist / "docs" / p.name)
+    if (ROOT / "docs/openapi.yaml").exists():
+        shutil.copy2(ROOT / "docs/openapi.yaml", dist / "docs/openapi.yaml")
     for p in (ROOT / "docs/adr").glob("*.md"):
         shutil.copy2(p, dist / "docs/adr" / p.name)
     for sub in (
@@ -181,8 +205,8 @@ def main() -> int:
         for p in src_d.glob("*.json"):
             shutil.copy2(p, dst_d / p.name)
 
-    tar_path = ROOT / "artifacts/quorumdb-v0.3.0-rc1-linux-x86_64.tar.gz"
-    sha_path = ROOT / "artifacts/quorumdb-v0.3.0-rc1-linux-x86_64.tar.gz.sha256"
+    tar_path = ROOT / "artifacts/quorumdb-v0.3.0-developer-edition-linux-x86_64.tar.gz"
+    sha_path = ROOT / "artifacts/quorumdb-v0.3.0-developer-edition-linux-x86_64.tar.gz.sha256"
     with tarfile.open(tar_path, "w:gz") as tf:
         for path in sorted(dist.rglob("*")):
             rel = path.relative_to(dist)
@@ -216,7 +240,7 @@ def main() -> int:
             for s in all_steps
         ],
     }
-    (ROOT / "artifacts/release/v030_rc1_verification.json").write_text(json.dumps(release_summary, indent=2) + "\n")
+    (ROOT / "artifacts/release/v030_verification.json").write_text(json.dumps(release_summary, indent=2) + "\n")
     print(json.dumps(release_summary, indent=2))
     return 0 if not failed_steps else 1
 

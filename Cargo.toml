@@ -2,10 +2,12 @@
 resolver = "2"
 members = [
     "crates/quorum-core",
+    "crates/quorum-client",
     "crates/quorum-cli",
     "crates/quorum-bench",
     "crates/quorum-server",
     "crates/quorum-sim",
+    "crates/quorum-gateway",
 ]
 
 [workspace.package]
@@ -26,7 +28,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 proptest = "1.5"
 tempfile = "3.14"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-rustls-pemfile = "2.2"
-rustls-pki-types = "1.10"
+rustls-pki-types = { version = "1.10", features = ["std"] }
 rustls-webpki = "0.103"
 rcgen = "0.13"
+ring = "0.17"
+axum = "0.8"
+futures-core = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
+tower-http = { version = "0.6", features = ["cors"] }

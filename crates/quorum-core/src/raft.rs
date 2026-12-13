@@ -434,6 +434,13 @@ struct PendingReadBarrier {
     acks: HashSet<NodeId>,
 }
 
+#[derive(Debug, Clone)]
+struct SnapshotTransferProgress {
+    snapshot_id: String,
+    next_offset: u64,
+    last_sent_ms: u64,
+}
+
 /// Deterministic Raft node state machine decoupled from transport & threads.
 #[derive(Debug, Clone)]
 pub struct RaftNode<S: RaftLogStore = PersistentRaftState> {
@@ -445,9 +452,11 @@ pub struct RaftNode<S: RaftLogStore = PersistentRaftState> {
     pub last_applied: LogIndex,
     next_index: BTreeMap<NodeId, LogIndex>,
     match_index: BTreeMap<NodeId, LogIndex>,
+    snapshot_transfers: BTreeMap<NodeId, SnapshotTransferProgress>,
     votes_received: HashSet<NodeId>,
     last_contact_ms: u64,
     last_heartbeat_ms: u64,
+    last_now_ms: u64,
     next_read_barrier_seq: u64,
     pending_reads: BTreeMap<u64, PendingReadBarrier>,
     /// Tracks whether this leader has committed at least one entry in `current_term`
@@ -467,9 +476,11 @@ impl<S: RaftLogStore> RaftNode<S> {
             last_applied: 0,
             next_index: BTreeMap::new(),
             match_index: BTreeMap::new(),
+            snapshot_transfers: BTreeMap::new(),
             votes_received: HashSet::new(),
             last_contact_ms: now_ms,
             last_heartbeat_ms: now_ms,
+            last_now_ms: now_ms,
             next_read_barrier_seq: 1,
             pending_reads: BTreeMap::new(),
             committed_in_current_term: false,
@@ -575,6 +586,7 @@ impl<S: RaftLogStore> RaftNode<S> {
         if let Some(ref err) = self.storage_error {
             return Err(EngineError::Poisoned(err.clone()));
         }
+        self.last_now_ms = self.last_now_ms.max(now_ms);
         let mut actions = Vec::new();
         match self.role {
             Role::Follower | Role::Candidate => {
@@ -729,6 +741,7 @@ impl<S: RaftLogStore> RaftNode<S> {
         if let Some(ref err) = self.storage_error {
             return Err(EngineError::Poisoned(err.clone()));
         }
+        self.last_now_ms = self.last_now_ms.max(now_ms);
         let mut actions = Vec::new();
         if !self.cfg.peers.contains(&from_peer) {
             return Ok(actions);
@@ -1069,16 +1082,28 @@ impl<S: RaftLogStore> RaftNode<S> {
                 }
 
                 if installed {
+                    self.snapshot_transfers.remove(&follower_id);
                     let cur_match = self.match_index.get(&follower_id).copied().unwrap_or(0);
                     if last_included_index > cur_match {
                         self.match_index.insert(follower_id, last_included_index);
-                        self.next_index.insert(follower_id, last_included_index + 1);
+                    }
+                    let ni = self.next_index.entry(follower_id).or_insert(1);
+                    if *ni <= last_included_index {
+                        *ni = last_included_index + 1;
                     }
                     self.send_append_to_peer(follower_id, None, &mut actions)?;
                 } else if let Some(snap) = self.persistent.snapshot_meta().cloned() {
                     if snap.snapshot_id == snapshot_id {
                         let req_offset = if accepted { next_offset } else { 0 };
                         if req_offset < snap.byte_len {
+                            self.snapshot_transfers.insert(
+                                follower_id,
+                                SnapshotTransferProgress {
+                                    snapshot_id: snap.snapshot_id.clone(),
+                                    next_offset: req_offset,
+                                    last_sent_ms: self.last_now_ms,
+                                },
+                            );
                             actions.push(RaftAction::SendSnapshotChunk {
                                 to: follower_id,
                                 term: self.persistent.current_term(),
@@ -1086,6 +1111,25 @@ impl<S: RaftLogStore> RaftNode<S> {
                                 offset: req_offset,
                             });
                         }
+                    } else if !matches!(
+                        self.snapshot_transfers.get(&follower_id),
+                        Some(tr) if tr.snapshot_id == snap.snapshot_id
+                    ) {
+                        // A newer compaction snapshot replaced `snapshot_id`; only restart if we are not already transferring the newer snapshot.
+                        self.snapshot_transfers.insert(
+                            follower_id,
+                            SnapshotTransferProgress {
+                                snapshot_id: snap.snapshot_id.clone(),
+                                next_offset: 0,
+                                last_sent_ms: self.last_now_ms,
+                            },
+                        );
+                        actions.push(RaftAction::SendSnapshotChunk {
+                            to: follower_id,
+                            term: self.persistent.current_term(),
+                            meta: snap,
+                            offset: 0,
+                        });
                     }
                 }
             }
@@ -1107,6 +1151,7 @@ impl<S: RaftLogStore> RaftNode<S> {
         self.leader_hint = leader;
         self.votes_received.clear();
         self.pending_reads.clear();
+        self.snapshot_transfers.clear();
         self.committed_in_current_term = false;
         if higher_term {
             actions.push(RaftAction::PersistState);
@@ -1118,8 +1163,10 @@ impl<S: RaftLogStore> RaftNode<S> {
         self.role = Role::Leader;
         self.leader_hint = Some(self.cfg.node_id);
         self.last_heartbeat_ms = now_ms;
+        self.last_now_ms = self.last_now_ms.max(now_ms);
         self.committed_in_current_term = false;
         self.pending_reads.clear();
+        self.snapshot_transfers.clear();
 
         let next_idx = self.persistent.last_log_index() + 1;
         for &peer in &self.cfg.peers {
@@ -1164,11 +1211,31 @@ impl<S: RaftLogStore> RaftNode<S> {
         let first_retained = self.persistent.first_index();
         if next_idx < first_retained {
             if let Some(snap) = self.persistent.snapshot_meta().cloned() {
+                if let Some(tr) = self.snapshot_transfers.get(&peer) {
+                    if tr.snapshot_id == snap.snapshot_id
+                        && self.last_now_ms.saturating_sub(tr.last_sent_ms) < 2_000
+                    {
+                        // Do not reset an active multi-chunk InstallSnapshot transfer back to offset 0 on heartbeat ticks.
+                        return Ok(());
+                    }
+                }
+                let resume_offset = match self.snapshot_transfers.get(&peer) {
+                    Some(tr) if tr.snapshot_id == snap.snapshot_id => tr.next_offset,
+                    _ => 0,
+                };
+                self.snapshot_transfers.insert(
+                    peer,
+                    SnapshotTransferProgress {
+                        snapshot_id: snap.snapshot_id.clone(),
+                        next_offset: resume_offset,
+                        last_sent_ms: self.last_now_ms,
+                    },
+                );
                 actions.push(RaftAction::SendSnapshotChunk {
                     to: peer,
                     term: self.persistent.current_term(),
                     meta: snap,
-                    offset: 0,
+                    offset: resume_offset,
                 });
                 return Ok(());
             }
@@ -1229,5 +1296,116 @@ impl<S: RaftLogStore> RaftNode<S> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::raft_storage::{RaftStorageOptions, SegmentedRaftStore};
+    use tempfile::tempdir;
+
+    #[test]
+    fn heartbeat_ticks_do_not_reset_active_multi_chunk_snapshot_transfer() {
+        let dir = tempdir().unwrap();
+        let store = SegmentedRaftStore::open(dir.path(), RaftStorageOptions::default()).unwrap();
+        let mut leader = RaftNode::new(RaftConfig::three_node(1, 300), store, 0);
+        // Win election in term 1
+        let mut a = Vec::new();
+        leader.start_election(300, &mut a);
+        let a2 = leader.step(
+            310,
+            2,
+            RaftRpc::RequestVoteResp {
+                term: 1,
+                voter_id: 2,
+                vote_granted: true,
+            },
+        );
+        assert!(leader.is_leader());
+        let _ = a2;
+
+        // Compact leader log up to index 5 with a multi-chunk 1 MiB snapshot.
+        let mut entries = Vec::new();
+        for i in 2..=5 {
+            entries.push(RaftLogEntry {
+                index: i,
+                term: 1,
+                command: vec![1, 2, 3],
+            });
+        }
+        leader.persistent.append_entries(&entries).unwrap();
+        leader.match_index.insert(2, 5);
+        leader.next_index.insert(2, 6);
+        let mut actions = Vec::new();
+        leader.advance_leader_commit(&mut actions).unwrap();
+
+        let snap = SnapshotMeta {
+            format_version: 1,
+            snapshot_id: "snap-big".to_string(),
+            cluster_id: "quorumdb-default".to_string(),
+            state_machine_version: 1,
+            last_included_index: 5,
+            last_included_term: 1,
+            persisted_applied_index: 5,
+            entry_count: 5,
+            byte_len: 1_048_576,
+            sha256_digest: "0".repeat(64),
+            file_name: "snap-5.qsnap".to_string(),
+        };
+        leader.compact_log_with_snapshot(snap.clone()).unwrap();
+
+        // Peer 3 still has next_index = 2 < first_retained = 6 -> tick starts chunk at offset 0.
+        let t1 = leader.tick(500);
+        let has_offset_0 = t1.iter().any(|act| {
+            matches!(
+                act,
+                RaftAction::SendSnapshotChunk {
+                    to: 3,
+                    offset: 0,
+                    ..
+                }
+            )
+        });
+        assert!(has_offset_0);
+
+        // Follower 3 acknowledges chunk 0, advancing next_offset to 262144.
+        let resp_acts = leader.step(
+            520,
+            3,
+            RaftRpc::InstallSnapshotResp {
+                term: 1,
+                follower_id: 3,
+                snapshot_id: "snap-big".to_string(),
+                last_included_index: 5,
+                accepted: true,
+                next_offset: 262_144,
+                installed: false,
+            },
+        );
+        assert!(resp_acts.iter().any(|act| matches!(
+            act,
+            RaftAction::SendSnapshotChunk {
+                to: 3,
+                offset: 262_144,
+                ..
+            }
+        )));
+
+        // Subsequent 100ms heartbeat ticks (< 2000ms) MUST NOT emit offset: 0!
+        for ts in [650u64, 800, 950, 1100] {
+            let hb = leader.tick(ts);
+            assert!(
+                !hb.iter().any(|act| matches!(
+                    act,
+                    RaftAction::SendSnapshotChunk {
+                        to: 3,
+                        offset: 0,
+                        ..
+                    }
+                )),
+                "heartbeat at {ts}ms reset InstallSnapshot back to offset 0!"
+            );
+        }
     }
 }

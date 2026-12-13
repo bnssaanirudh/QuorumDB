@@ -1,7 +1,10 @@
 {
   "schema": "quorumdb.v030.snapshot_evidence",
   "meta": {
-    "base_git_commit": "bf2462cf6e4099cd601520dc89654704571ad04d",
+    "release_version": "v0.3.0",
+    "edition": "Self-Hosted Developer Edition",
+    "git_head_sha": "bf916329091193332583cb46829e72994e3d7e13",
+    "git_dirty": true,
     "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
     "os": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.43",
     "cpu_cores": 12
@@ -10,24 +13,24 @@
     {
       "step": "b06_snapshots",
       "command": "cargo test -p quorum-server --test b06_snapshots_and_recovery --locked",
-      "start_ts": "2026-12-13T10:44:14.067147+00:00",
-      "end_ts": "2026-12-13T10:44:18.011908+00:00",
-      "duration_sec": 3.945,
+      "start_ts": "2026-12-13T13:10:35.928929+00:00",
+      "end_ts": "2026-12-13T13:10:39.714788+00:00",
+      "duration_sec": 3.786,
       "exit_code": 0,
       "tests_passed": 3,
       "tests_failed": 0,
-      "output_tail": "   Compiling quorum-core v0.3.0 (/home/aniru/projects/QuorumDB/crates/quorum-core)\n   Compiling quorum-server v0.3.0 (/home/aniru/projects/QuorumDB/crates/quorum-server)\n   Compiling quorum-sim v0.3.0 (/home/aniru/projects/QuorumDB/crates/quorum-sim)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.20s\n     Running tests/b06_snapshots_and_recovery.rs (target/debug/build/quorum-server/bff17a0118cb4828/out/b06_snapshots_and_recovery-bff17a0118cb4828)\n\nrunning 3 tests\ntest install_snapshot_rejects_corrupt_truncated_and_stale_snapshots_and_handles_duplicates ... ok\ntest crash_between_raft_snapshot_anchor_and_engine_install_recovers_cleanly_on_restart ... ok\ntest compaction_lagging_follower_install_snapshot_and_whole_cluster_restart ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.71s\n\n"
+      "output_tail": "   Compiling quorum-server v0.3.0 (/home/aniru/projects/QuorumDB/crates/quorum-server)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.76s\n     Running tests/b06_snapshots_and_recovery.rs (target/debug/build/quorum-server/54abf9336dbebc2a/out/b06_snapshots_and_recovery-54abf9336dbebc2a)\n\nrunning 3 tests\ntest install_snapshot_rejects_corrupt_truncated_and_stale_snapshots_and_handles_duplicates ... ok\ntest crash_between_raft_snapshot_anchor_and_engine_install_recovers_cleanly_on_restart ... ok\ntest compaction_lagging_follower_install_snapshot_and_whole_cluster_restart ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.99s\n\n"
     },
     {
       "step": "c03_d03_recovery_export",
       "command": "cargo test -p quorum-server --test c03_d03_recovery_and_export --locked",
-      "start_ts": "2026-12-13T10:44:18.012253+00:00",
-      "end_ts": "2026-12-13T10:44:36.781012+00:00",
-      "duration_sec": 18.769,
+      "start_ts": "2026-12-13T13:10:39.714855+00:00",
+      "end_ts": "2026-12-13T13:10:58.904506+00:00",
+      "duration_sec": 19.19,
       "exit_code": 0,
       "tests_passed": 2,
       "tests_failed": 0,
-      "output_tail": "   Compiling quorum-server v0.3.0 (/home/aniru/projects/QuorumDB/crates/quorum-server)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.88s\n     Running tests/c03_d03_recovery_and_export.rs (target/debug/build/quorum-server/afcfb54d05f51a45/out/c03_d03_recovery_and_export-afcfb54d05f51a45)\n\nrunning 2 tests\ntest disaster_recovery_three_node_cluster_survives_failover_writes_and_rejects_bad_inputs ... ok\ntest linearizable_export_enforces_quorum_streams_large_payloads_and_handles_concurrent_writes ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.84s\n\n"
+      "output_tail": "   Compiling quorum-server v0.3.0 (/home/aniru/projects/QuorumDB/crates/quorum-server)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.59s\n     Running tests/c03_d03_recovery_and_export.rs (target/debug/build/quorum-server/c5b525a6696f5d38/out/c03_d03_recovery_and_export-c5b525a6696f5d38)\n\nrunning 2 tests\ntest disaster_recovery_three_node_cluster_survives_failover_writes_and_rejects_bad_inputs ... ok\ntest linearizable_export_enforces_quorum_streams_large_payloads_and_handles_concurrent_writes ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.56s\n\n"
     }
   ],
   "limitations": [

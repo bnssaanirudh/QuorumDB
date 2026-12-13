@@ -9,8 +9,28 @@ permissions:
   contents: write
 
 jobs:
+  audit-and-docker-gate:
+    name: Release Security Audit & Container Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+      - uses: taiki-e/install-action@cargo-audit
+      - run: cargo audit --deny warnings
+      - name: Validate Compose & build Docker release image
+        run: |
+          docker compose --env-file infra/.env.example -f infra/docker-compose.yml config --quiet
+          docker compose --env-file infra/.env.example -f infra/docker-compose.yml -f infra/docker-compose.dev.yml config --quiet
+          docker compose --env-file infra/.env.example -f infra/docker-compose.yml -f infra/docker-compose.developer-edition.yml config --quiet
+          docker build -f infra/Dockerfile -t quorumdb:release-gate .
+          docker run --rm --entrypoint /usr/local/bin/quorum-server quorumdb:release-gate --version
+          docker run --rm --entrypoint /usr/local/bin/quorum-gateway quorumdb:release-gate --version
+
   package:
     name: Verify & Package QuorumDB Release
+    needs: [audit-and-docker-gate]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,31 +39,43 @@ jobs:
           toolchain: "1.100.1"
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: |
+          (cd sdk/typescript && npm ci --no-audit --no-fund && npm run typecheck && npm run build && npm test)
+          (cd studio-src && npm ci --no-audit --no-fund && npm test && npm run build)
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace --all-features --locked
       - run: cargo build --release --workspace --locked
       - run: python3 scripts/test_python_sdk_cluster.py
       - run: python3 scripts/test_live_control_plane.py
+      - run: python3 scripts/test_studio_and_dev_edition.py
+      - run: python3 scripts/run_full_v2_demo.py --input data/fixtures/ci_smoke_records.jsonl --max-records 60 --output /tmp/release_v2_demo.json
       - name: Assemble reproducible release package and SHA-256
         run: |
-          mkdir -p dist/bin dist/sdk/python/quorumdb dist/infra/observability dist/scripts dist/docs dist/artifacts
-          cp target/release/quorum target/release/quorum-bench target/release/quorum-server target/release/quorum-sim dist/bin/
-          cp sdk/python/quorumdb/__init__.py dist/sdk/python/quorumdb/
-          cp infra/Dockerfile infra/docker-compose.yml infra/docker-compose.dev.yml infra/.env.example dist/infra/
+          mkdir -p dist/bin dist/sdk/python/quorumdb dist/sdk/typescript dist/infra/observability dist/scripts dist/docs dist/artifacts dist/studio dist/web
+          cp target/release/quorum target/release/quorum-bench target/release/quorum-server target/release/quorum-gateway target/release/quorum-sim dist/bin/
+          cp sdk/python/pyproject.toml sdk/python/README.md dist/sdk/python/
+          cp sdk/python/quorumdb/__init__.py sdk/python/quorumdb/py.typed dist/sdk/python/quorumdb/
+          cp -r sdk/typescript/package.json sdk/typescript/README.md sdk/typescript/dist dist/sdk/typescript/
+          cp infra/Dockerfile infra/docker-compose.yml infra/docker-compose.dev.yml infra/docker-compose.developer-edition.yml infra/.env.example dist/infra/
           cp infra/observability/* dist/infra/observability/
-          cp scripts/gen_dev_certs.py scripts/serve_ui.py dist/scripts/
+          cp scripts/gen_dev_certs.py scripts/serve_ui.py scripts/dev_edition.py dist/scripts/
+          cp -r studio/* dist/studio/
+          cp -r web/* dist/web/
           cp README.md LICENSE CHANGELOG.md dist/
-          cp docs/*.md dist/docs/
+          cp docs/*.md docs/openapi.yaml dist/docs/
           for sub in manifests persistence consensus snapshots security benchmarks fault_campaigns correctness deployment release; do
             if [ -d "artifacts/$sub" ]; then
               mkdir -p "dist/artifacts/$sub"
               cp artifacts/$sub/*.json "dist/artifacts/$sub/" 2>/dev/null || true
             fi
           done
-          tar --sort=name --mtime="@0" --owner=0 --group=0 --numeric-owner -czf "quorumdb-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" -C dist .
-          sha256sum "quorumdb-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" > "quorumdb-${GITHUB_REF_NAME}-linux-x86_64.tar.gz.sha256"
-          sha256sum -c "quorumdb-${GITHUB_REF_NAME}-linux-x86_64.tar.gz.sha256"
+          tar --sort=name --mtime="@0" --owner=0 --group=0 --numeric-owner -czf "quorumdb-developer-edition-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" -C dist .
+          sha256sum "quorumdb-developer-edition-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" > "quorumdb-developer-edition-${GITHUB_REF_NAME}-linux-x86_64.tar.gz.sha256"
+          sha256sum -c "quorumdb-developer-edition-${GITHUB_REF_NAME}-linux-x86_64.tar.gz.sha256"
       - uses: softprops/action-gh-release@v2
         with:
           files: |

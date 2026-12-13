@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass
 import hashlib
 import json
@@ -193,6 +194,33 @@ class QuorumClient:
             raise RuntimeError(inner.get("error", "get failed"))
         val = inner.get("value")
         return bytes(val) if val is not None else None
+
+    def scan_prefix(
+        self,
+        prefix: bytes = b"",
+        start_after: Optional[bytes] = None,
+        limit: int = 100,
+        max_attempts: int = 10,
+    ) -> tuple[list[tuple[bytes, bytes]], bool]:
+        msg = {
+            "Scan": {
+                "protocol_version": WIRE_PROTOCOL_VERSION,
+                "namespace": self.namespace,
+                "prefix": list(prefix),
+                "start_after": list(start_after) if start_after is not None else None,
+                "limit": limit,
+                "auth_token": self.auth_token,
+            }
+        }
+        resp = self._retry_across_endpoints(msg, max_attempts)
+        inner = resp.get("Scan", {})
+        if not inner.get("ok"):
+            raise RuntimeError(inner.get("error", "scan failed"))
+        pairs = [
+            (base64.b64decode(kb), base64.b64decode(vb))
+            for kb, vb in inner.get("entries", [])
+        ]
+        return pairs, bool(inner.get("has_more", False))
 
     def txn_status(self, request_id: str, payload_hash: str, max_attempts: int = 10) -> dict:
         msg = {

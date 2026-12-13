@@ -1,0 +1,76 @@
+# QuorumDB Self-Hosted Developer Edition (Overlay on infra/docker-compose.yml)
+#
+# Launches:
+#   - 3-node mTLS + RBAC QuorumDB cluster (node1, node2, node3)
+#   - quorum-gateway HTTP REST API + QuorumDB Studio UI on http://127.0.0.1:8090/studio/
+#   - Prometheus metrics scraper on http://127.0.0.1:9090/
+#
+# Usage:
+#   python3 scripts/gen_dev_certs.py --out-dir infra/certs --env-out infra/.env
+#   docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker-compose.developer-edition.yml up -d --build
+
+services:
+  gateway:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    entrypoint: ["/usr/bin/tini", "--", "/usr/local/bin/quorum-gateway"]
+    user: "10001:10001"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:noexec,nosuid,size=16m
+    restart: unless-stopped
+    depends_on:
+      node1:
+        condition: service_healthy
+      node2:
+        condition: service_healthy
+      node3:
+        condition: service_healthy
+    environment:
+      RUST_LOG: ${RUST_LOG:-quorum_gateway=info}
+    command:
+      - "--listen=0.0.0.0:8090"
+      - "--upstream=node1:7101=node1:9101"
+      - "--upstream=node2:7102=node2:9102"
+      - "--upstream=node3:7103=node3:9103"
+      - "--studio-dir=/opt/quorumdb/studio"
+      - "--web-dir=/opt/quorumdb/web"
+      - "--tls-ca=/etc/quorumdb/certs/ca.crt.pem"
+      - "--tls-cert=/etc/quorumdb/certs/client.crt.pem"
+      - "--tls-key=/etc/quorumdb/certs/client.key.pem"
+    ports:
+      - "127.0.0.1:8090:8090"
+    volumes:
+      - ./certs/ca.crt.pem:/etc/quorumdb/certs/ca.crt.pem:ro
+      - ./certs/client.crt.pem:/etc/quorumdb/certs/client.crt.pem:ro
+      - ./certs/client.key.pem:/etc/quorumdb/certs/client.key.pem:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8090/v1/openapi.json"]
+      interval: 5s
+      timeout: 2s
+      start_period: 5s
+      retries: 5
+    networks:
+      - quorum_cluster
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=24h"
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+    depends_on:
+      - node1
+      - node2
+      - node3
+    networks:
+      - quorum_cluster

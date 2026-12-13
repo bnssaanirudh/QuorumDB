@@ -1,0 +1,103 @@
+openapi: 3.1.0
+info:
+  title: QuorumDB Axum REST & SSE Gateway API
+  version: 0.3.0
+  description: |
+    Versioned HTTP/1.1 & SSE REST Gateway, Data Explorer API, Auth/Session,
+    Connection Diagnostics, and QuorumDB Studio host (`quorum-gateway`).
+servers:
+  - url: http://127.0.0.1:8090
+    description: Self-Hosted Developer Edition gateway
+paths:
+  /v1/health:
+    get:
+      summary: Cluster and gateway health probe
+      responses:
+        "200": { description: Healthy or degraded reachable cluster }
+        "503": { description: Cluster unreachable }
+  /v1/auth/session:
+    post:
+      summary: Exchange RBAC Bearer token for HttpOnly cookie session + CSRF token
+      responses:
+        "200": { description: Authenticated role & csrf_token }
+        "401": { description: Invalid credentials }
+    delete:
+      summary: Invalidate active cookie session (requires X-CSRF-Token)
+      responses:
+        "200": { description: Session cleared }
+  /v1/auth/me:
+    get:
+      summary: Inspect current verified role & auth mode
+      responses:
+        "200": { description: Role metadata }
+  /v1/connections/diagnose:
+    post:
+      summary: SSRF-guarded live cluster connection diagnostics (DNS, TCP, TLS, Auth, Quorum)
+      responses:
+        "200": { description: Diagnostic step breakdown }
+  /v1/clusters:
+    get: { summary: List configured clusters (self-hosted default) }
+  /v1/clusters/default/status:
+    get: { summary: Live per-node Raft role, term, commit/applied lag & metrics }
+  /v1/clusters/default/nodes:
+    get: { summary: Node list alias }
+  /v1/clusters/default/metrics:
+    get: { summary: Prometheus metric exposition alias }
+  /v1/events/stream:
+    get: { summary: Real-time Server-Sent Events (SSE) telemetry stream }
+  /v1/namespaces:
+    get: { summary: Bounded namespace discovery across user keyspace }
+  /v1/kv/{namespace}:
+    get:
+      summary: Linearizable ReadIndex paginated prefix scan (Data Explorer)
+      parameters:
+        - { name: namespace, in: path, required: true, schema: { type: string } }
+        - { name: prefix, in: query, schema: { type: string } }
+        - { name: cursor_b64, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
+      responses:
+        "200": { description: Matching entries + next_cursor_b64 }
+  /v1/kv/{namespace}/{key}:
+    get: { summary: Linearizable ReadIndex point lookup }
+    put: { summary: Idempotent replicated write }
+    delete: { summary: Idempotent replicated delete tombstone }
+  /v1/kv/{namespace}/batch:
+    post: { summary: Atomic multi-key replicated write batch }
+  /v1/records/get:
+    post: { summary: Canonical ReadIndex point lookup }
+  /v1/records/put:
+    post: { summary: Canonical replicated write }
+  /v1/records/delete:
+    post: { summary: Canonical replicated delete }
+  /v1/records/scan:
+    post: { summary: Canonical paginated prefix scan }
+  /v1/transactions/batch:
+    post: { summary: Canonical atomic batch commit }
+  /v1/requests/resolve:
+    get:
+      summary: Resolve RequestId idempotency outcome & retention guidance
+      parameters:
+        - { name: request_id, in: query, required: true, schema: { type: string } }
+        - { name: payload_hash, in: query, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Persisted or UnknownOrExpired outcome }
+  /v1/txn/{request_id}:
+    get: { summary: Alias of /v1/requests/resolve }
+  /v1/command:
+    post: { summary: Execute native non-SQL Query Workbench command }
+  /v1/snapshots:
+    get: { summary: Cluster snapshot status & contract metadata }
+  /v1/snapshots/export:
+    post: { summary: Admin ReadIndex linearizable streaming snapshot export }
+  /v1/storage/forensics:
+    get: { summary: Redacted Raft & LSM storage telemetry counters }
+  /v1/audit:
+    get: { summary: Admin gateway security audit log (redacted secrets) }
+  /v1/evidence:
+    get: { summary: Recorded campaign & release artifacts from disk (or unavailable) }
+  /v1/openapi.json:
+    get: { summary: Runtime OpenAPI 3.1 JSON descriptor }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer }
+    cookieAuth: { type: apiKey, in: cookie, name: qdb_session }

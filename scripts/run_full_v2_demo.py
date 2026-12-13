@@ -9,18 +9,21 @@
 
 from __future__ import annotations
 
+import argparse
 import json
-from pathlib import Path
+import os
+import re
 import shutil
 import socket
-import struct
 import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sdk" / "python"))
-from quorumdb import QuorumClient, WriteOp, compute_payload_hash  # noqa: E402
+from quorumdb import QuorumClient, WriteOp, compute_payload_hash
 
 
 def free_port() -> int:
@@ -60,14 +63,27 @@ def wait_leader(client: QuorumClient, timeout_s: float = 5.0) -> int:
 
 
 def main() -> int:
-    bin_path = Path("./target/release/quorum-server")
-    sec_path = Path("data/processed/sec_records.jsonl")
+    parser = argparse.ArgumentParser(description="Live 3-node failover + offline disaster recovery demo.")
+    parser.add_argument("--input", type=Path, default=Path("data/processed/sec_records.jsonl"))
+    parser.add_argument("--max-records", type=int, default=200)
+    parser.add_argument("--output", type=Path, default=Path("artifacts/v2_live_demo_report.json"))
+    args = parser.parse_args()
+
+    ext = ".exe" if os.name == "nt" else ""
+    bin_path = Path(f"./target/release/quorum-server{ext}")
+    cli_bin = Path(f"./target/release/quorum{ext}")
+    sec_path = args.input
     sec_lines = [json.loads(line) for line in sec_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    sec_sample = sec_lines[:200]  # 200 real SEC records across companies in batches
+    sec_sample = sec_lines[:args.max_records]
+    if not sec_sample:
+        raise ValueError(f"No records loaded from {sec_path}")
 
     work = Path(tempfile.mkdtemp(prefix="qdb-v2-livedemo-"))
-    procs_a: dict[int, subprocess.Popen] = {}
-    procs_b: dict[int, subprocess.Popen] = {}
+    procs_a: dict[int, subprocess.Popen[bytes]] = {}
+    procs_b: dict[int, subprocess.Popen[bytes]] = {}
+    client: QuorumClient | None = None
+    surviving: QuorumClient | None = None
+    client_b: QuorumClient | None = None
     try:
         t_start = time.perf_counter()
         procs_a, ports_a = start_3node_cluster(bin_path, work / "cluster_a")
@@ -108,25 +124,47 @@ def main() -> int:
         t_resolved_ms = (time.perf_counter() - t_kill) * 1000.0
 
         # Verify sample keys against reference dict.
-        for k in [sec_sample[0]["key"], sec_sample[50]["key"], "sec:audit:status"]:
+        mid_key = sec_sample[min(50, len(sec_sample) - 1)]["key"]
+        for k in [sec_sample[0]["key"], mid_key, "sec:audit:status"]:
             assert surviving.get(k.encode("utf-8")) == oracle[k]
 
-        # Trigger compaction snapshot and export via Cluster A, then restore safely offline into Cluster B via `quorum restore-cluster`.
-        for extra in range(12):
+        def qsnap_idx(p: Path) -> int:
+            m = re.search(r"-idx(\d+)-", p.name)
+            return int(m.group(1)) if m else -1
+
+        pre_max_idx = max(
+            (qsnap_idx(p) for p in (work / "cluster_a" / f"n{leader_2}").glob("*.qsnap")),
+            default=0,
+        )
+
+        # Write one entry per step until a fresh Raft compaction .qsnap publishes at current commit_index.
+        snap_file = None
+        for extra in range(15):
             surviving.batch_commit([WriteOp("put", f"sec:extra:{extra}".encode(), b"ok")], request_id=f"sec-extra-{extra}")
-        snap = surviving._rpc("127.0.0.1", ports_a[leader_2], {"SnapshotExport": {"auth_token": None}})
+            time.sleep(0.15)
+            candidates = list((work / "cluster_a" / f"n{leader_2}").glob("*.qsnap"))
+            if candidates:
+                best = max(candidates, key=qsnap_idx)
+                if qsnap_idx(best) > pre_max_idx:
+                    cur_applied = next(
+                        (
+                            int(st["last_applied"])
+                            for st in surviving.cluster_status()
+                            if st.get("node_id") == leader_2
+                        ),
+                        -1,
+                    )
+                    if qsnap_idx(best) == cur_applied:
+                        snap_file = best
+                        break
+        if snap_file is None:
+            candidates = list((work / "cluster_a" / f"n{leader_2}").glob("*.qsnap"))
+            snap_file = max(candidates, key=qsnap_idx) if candidates else None
+        assert snap_file is not None, "expected QSNP snapshot from Cluster A"
+
+        snap: Any = surviving._rpc("127.0.0.1", ports_a[leader_2], {"SnapshotExport": {"auth_token": None}})
         snap_body = snap["SnapshotExport"]
         assert snap_body["ok"]
-
-        snap_file = None
-        deadline = time.time() + 5.0
-        while snap_file is None and time.time() < deadline:
-            candidates = sorted((work / "cluster_a" / f"n{leader_2}").glob("*.qsnap"))
-            if candidates:
-                snap_file = candidates[-1]
-                break
-            time.sleep(0.05)
-        assert snap_file is not None, "expected QSNP snapshot from Cluster A"
 
         client.close()
         surviving.close()
@@ -138,7 +176,7 @@ def main() -> int:
         for nid in (1, 2, 3):
             subprocess.run(
                 [
-                    "./target/release/quorum",
+                    str(cli_bin),
                     "--db", str(work / "cluster_b" / f"n{nid}"),
                     "restore-cluster",
                     "--snapshot", str(snap_file),
@@ -152,7 +190,7 @@ def main() -> int:
         client_b = QuorumClient([("127.0.0.1", ports_b[i]) for i in (1, 2, 3)], namespace="sec_demo")
         leader_b = wait_leader(client_b)
         assert client_b.get(b"sec:audit:status") == b"transferred"
-        snap_b = client_b._rpc("127.0.0.1", ports_b[leader_b], {"SnapshotExport": {"auth_token": None}})
+        snap_b: Any = client_b._rpc("127.0.0.1", ports_b[leader_b], {"SnapshotExport": {"auth_token": None}})
         assert snap_b["SnapshotExport"]["digest"] == snap_body["digest"]
 
         report = {
@@ -170,10 +208,14 @@ def main() -> int:
             "snapshot_restore_match": snap_b["SnapshotExport"]["digest"] == snap_body["digest"],
             "reference_model_keys_verified": len(oracle),
         }
-        Path("artifacts/v2_live_demo_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(report, indent=2))
         return 0
     finally:
+        for cli in (client, surviving, client_b):
+            if cli is not None:
+                cli.close()
         for d in (procs_a, procs_b):
             for p in d.values():
                 if p.poll() is None:

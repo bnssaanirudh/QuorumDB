@@ -52,6 +52,13 @@ def git_commit_sha() -> str:
         return "unknown"
 
 
+def git_is_dirty() -> bool:
+    try:
+        return bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True).strip())
+    except Exception:
+        return True
+
+
 def env_metadata() -> dict[str, Any]:
     cpu = "unknown"
     try:
@@ -84,6 +91,7 @@ def env_metadata() -> dict[str, Any]:
 
     return {
         "git_commit": git_commit_sha(),
+        "git_dirty": git_is_dirty(),
         "os": platform.platform(),
         "kernel": platform.release(),
         "machine": platform.machine(),

@@ -1,0 +1,335 @@
+{
+  "schema": "quorumdb.v030.sustained_reliability",
+  "start_ts": "2026-12-13T11:37:36.302617+00:00",
+  "end_ts": "2026-12-13T12:37:37.668705+00:00",
+  "elapsed_sec": 3601.37,
+  "target_duration_sec": 3600,
+  "environment": {
+    "git_head_sha": "bf916329091193332583cb46829e72994e3d7e13",
+    "git_dirty": true,
+    "os": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+    "cpu": "13th Gen Intel(R) Core(TM) i5-1335U",
+    "cpu_cores": 12,
+    "mem_total": "7949516 kB",
+    "python": "3.14.4"
+  },
+  "passed": false,
+  "configuration": {
+    "nodes": 3,
+    "tls_mtls": true,
+    "rbac": true,
+    "max_segment_bytes": 32768,
+    "raft_compact_entries": 400,
+    "raft_compact_bytes": 131072,
+    "fault_interval_sec": 180
+  },
+  "workload_summary": {
+    "ledger_commits": 245399,
+    "ledger_duplicate_committed": 0,
+    "ledger_ambiguous_resolved": 0,
+    "ledger_explicit_failures": 0,
+    "rest_puts": 16742,
+    "rest_gets": 16742,
+    "rest_deletes": 2383,
+    "rest_scans": 1912,
+    "wing_gong_windows_checked": 59,
+    "wing_gong_failures": 0,
+    "ledger_latency_ms": {
+      "p50": 2.5,
+      "p95": 6.48,
+      "p99": 9.0,
+      "samples_retained": 45391
+    },
+    "rest_latency_ms": {
+      "p50": 22.51,
+      "p95": 35.18,
+      "p99": 37.96,
+      "samples_retained": 19125
+    }
+  },
+  "oracle_verification": {
+    "ledger_pairs_checked": 50,
+    "conservation_failures": 0,
+    "ledger_oracle_mismatches": 0,
+    "rest_keys_checked": 100,
+    "rest_oracle_mismatches": 1,
+    "inline_linearizability_mismatches": 0,
+    "wing_gong_violations": 0,
+    "snapshot_export_http_status": 200,
+    "snapshot_export_manifest": {
+      "cluster_id": "quorumdb-1h-reliability",
+      "crc32c_digest": "ddbe8f87:265291",
+      "entry_count": 265291,
+      "leader_node_id": 3,
+      "raft_term": 34,
+      "read_index": 265099,
+      "sha256_digest": "55c952508c693ceb41ed4455576f8a4c2d5414c2d31fe37ce84808345a90c904"
+    }
+  },
+  "fault_recovery": {
+    "rounds_executed": 19,
+    "all_recovered": false,
+    "events": [
+      {
+        "round": 1,
+        "elapsed_sec": 180.5,
+        "kind": "leader_sigkill",
+        "target_node": 1,
+        "new_leader": 2,
+        "failover_sec": 0.578,
+        "caught_up": true,
+        "catchup_sec": 0.364
+      },
+      {
+        "round": 2,
+        "elapsed_sec": 360.5,
+        "kind": "follower_sigterm",
+        "target_node": 1,
+        "new_leader": 2,
+        "failover_sec": 0.023,
+        "caught_up": true,
+        "catchup_sec": 0.726
+      },
+      {
+        "round": 3,
+        "elapsed_sec": 540.4,
+        "kind": "leader_sigkill",
+        "target_node": 2,
+        "new_leader": 1,
+        "failover_sec": 0.3,
+        "caught_up": true,
+        "catchup_sec": 1.789
+      },
+      {
+        "round": 4,
+        "elapsed_sec": 720.5,
+        "kind": "follower_sigterm",
+        "target_node": 2,
+        "new_leader": 1,
+        "failover_sec": 0.032,
+        "caught_up": true,
+        "catchup_sec": 4.558
+      },
+      {
+        "round": 5,
+        "elapsed_sec": 900.2,
+        "kind": "leader_sigkill",
+        "target_node": 1,
+        "new_leader": 2,
+        "failover_sec": 0.583,
+        "caught_up": false,
+        "catchup_sec": 25.249
+      },
+      {
+        "round": 6,
+        "elapsed_sec": 1080.1,
+        "kind": "follower_sigterm",
+        "target_node": 1,
+        "new_leader": 2,
+        "failover_sec": 0.025,
+        "caught_up": false,
+        "catchup_sec": 25.159
+      },
+      {
+        "round": 7,
+        "elapsed_sec": 1260.4,
+        "kind": "leader_sigkill",
+        "target_node": 2,
+        "new_leader": 3,
+        "failover_sec": 0.597,
+        "caught_up": false,
+        "catchup_sec": 25.299
+      },
+      {
+        "round": 8,
+        "elapsed_sec": 1440.3,
+        "kind": "follower_sigterm",
+        "target_node": 1,
+        "new_leader": 3,
+        "failover_sec": 0.03,
+        "caught_up": true,
+        "catchup_sec": 0.355
+      },
+      {
+        "round": 9,
+        "elapsed_sec": 1620.8,
+        "kind": "leader_sigkill",
+        "target_node": 3,
+        "new_leader": 1,
+        "failover_sec": 0.303,
+        "caught_up": false,
+        "catchup_sec": 25.141
+      },
+      {
+        "round": 10,
+        "elapsed_sec": 1800.3,
+        "kind": "follower_sigterm",
+        "target_node": 2,
+        "new_leader": 1,
+        "failover_sec": 0.082,
+        "caught_up": true,
+        "catchup_sec": 1.104
+      },
+      {
+        "round": 11,
+        "elapsed_sec": 1980.6,
+        "kind": "leader_sigkill",
+        "target_node": 1,
+        "new_leader": 2,
+        "failover_sec": 0.576,
+        "caught_up": true,
+        "catchup_sec": 1.118
+      },
+      {
+        "round": 12,
+        "elapsed_sec": 2160.4,
+        "kind": "follower_sigterm",
+        "target_node": 1,
+        "new_leader": 2,
+        "failover_sec": 0.042,
+        "caught_up": false,
+        "catchup_sec": 25.274
+      },
+      {
+        "round": 13,
+        "elapsed_sec": 2340.8,
+        "kind": "leader_sigkill",
+        "target_node": 2,
+        "new_leader": 3,
+        "failover_sec": 0.599,
+        "caught_up": false,
+        "catchup_sec": 25.326
+      },
+      {
+        "round": 14,
+        "elapsed_sec": 2520.7,
+        "kind": "follower_sigterm",
+        "target_node": 1,
+        "new_leader": 3,
+        "failover_sec": 0.028,
+        "caught_up": true,
+        "catchup_sec": 0.366
+      },
+      {
+        "round": 15,
+        "elapsed_sec": 2700.2,
+        "kind": "leader_sigkill",
+        "target_node": 3,
+        "new_leader": 1,
+        "failover_sec": 0.311,
+        "caught_up": false,
+        "catchup_sec": 25.124
+      },
+      {
+        "round": 16,
+        "elapsed_sec": 2880.7,
+        "kind": "follower_sigterm",
+        "target_node": 2,
+        "new_leader": 1,
+        "failover_sec": 0.031,
+        "caught_up": true,
+        "catchup_sec": 0.365
+      },
+      {
+        "round": 17,
+        "elapsed_sec": 3060.2,
+        "kind": "leader_sigkill",
+        "target_node": 1,
+        "new_leader": 2,
+        "failover_sec": 0.603,
+        "caught_up": false,
+        "catchup_sec": 25.253
+      },
+      {
+        "round": 18,
+        "elapsed_sec": 3240.1,
+        "kind": "follower_sigterm",
+        "target_node": 1,
+        "new_leader": 2,
+        "failover_sec": 0.021,
+        "caught_up": false,
+        "catchup_sec": 25.345
+      },
+      {
+        "round": 19,
+        "elapsed_sec": 3420.6,
+        "kind": "leader_sigkill",
+        "target_node": 2,
+        "new_leader": 3,
+        "failover_sec": 0.574,
+        "caught_up": false,
+        "catchup_sec": 25.123
+      }
+    ]
+  },
+  "resource_bounds": {
+    "peak_node_rss_kb": {
+      "1": 19908,
+      "2": 20632,
+      "3": 18984
+    },
+    "max_observed_retained_raft_log_bytes": 74166.0,
+    "total_compactions_across_cluster": 172,
+    "total_snapshot_installs_across_cluster": 2,
+    "final_node_disk_bytes": {
+      "1": 130761313,
+      "2": 133893675,
+      "3": 131149913
+    },
+    "final_metrics": {
+      "1": {
+        "quorum_node_is_leader": 0.0,
+        "quorum_raft_term": 34.0,
+        "quorum_commit_index": 265099.0,
+        "quorum_last_applied": 265099.0,
+        "quorum_raft_first_index": 264954.0,
+        "quorum_raft_segments": 1.0,
+        "quorum_raft_log_bytes": 25964.0,
+        "quorum_snapshot_last_index": 264986.0,
+        "quorum_compactions_total": 35.0,
+        "quorum_compaction_last_ms": 271.0,
+        "quorum_compaction_last_snapshot_bytes": 42620100.0,
+        "quorum_snapshots_installed_total": 1.0,
+        "quorum_install_snapshot_last_ms": 943.0,
+        "quorum_wal_bytes": 36572.0,
+        "quorum_sstable_count": 36.0
+      },
+      "2": {
+        "quorum_node_is_leader": 0.0,
+        "quorum_raft_term": 34.0,
+        "quorum_commit_index": 252387.0,
+        "quorum_last_applied": 252387.0,
+        "quorum_raft_first_index": 252011.0,
+        "quorum_raft_segments": 3.0,
+        "quorum_raft_log_bytes": 67060.0,
+        "quorum_snapshot_last_index": 252042.0,
+        "quorum_compactions_total": 0.0,
+        "quorum_compaction_last_ms": 0.0,
+        "quorum_compaction_last_snapshot_bytes": 0.0,
+        "quorum_snapshots_installed_total": 0.0,
+        "quorum_install_snapshot_last_ms": 0.0,
+        "quorum_wal_bytes": 111658.0,
+        "quorum_sstable_count": 168.0
+      },
+      "3": {
+        "quorum_node_is_leader": 1.0,
+        "quorum_raft_term": 34.0,
+        "quorum_commit_index": 265099.0,
+        "quorum_last_applied": 265099.0,
+        "quorum_raft_first_index": 264920.0,
+        "quorum_raft_segments": 1.0,
+        "quorum_raft_log_bytes": 32002.0,
+        "quorum_snapshot_last_index": 264952.0,
+        "quorum_compactions_total": 137.0,
+        "quorum_compaction_last_ms": 279.0,
+        "quorum_compaction_last_snapshot_bytes": 42614591.0,
+        "quorum_snapshots_installed_total": 1.0,
+        "quorum_install_snapshot_last_ms": 808.0,
+        "quorum_wal_bytes": 0.0,
+        "quorum_sstable_count": 139.0
+      }
+    },
+    "telemetry_sample_count": 360
+  },
+  "error_samples": []
+}

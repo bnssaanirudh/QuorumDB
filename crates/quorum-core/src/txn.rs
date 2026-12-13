@@ -360,6 +360,94 @@ impl TxnEngine {
             })
             .collect())
     }
+
+    /// Paginated prefix scan inside `namespace`, returning `(entries, has_more)`.
+    pub fn scan_prefix_paginated(
+        &self,
+        namespace: &str,
+        prefix: &[u8],
+        start_after: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<(Vec<KeyValue>, bool)> {
+        validate_namespace(namespace)?;
+        if prefix.len() > crate::types::MAX_KEY_BYTES {
+            return Err(EngineError::InvalidInput(
+                "scan prefix exceeds MAX_KEY_BYTES".to_string(),
+            ));
+        }
+        if let Some(after) = start_after {
+            if after.len() > crate::types::MAX_KEY_BYTES {
+                return Err(EngineError::InvalidInput(
+                    "scan cursor exceeds MAX_KEY_BYTES".to_string(),
+                ));
+            }
+        }
+        let eff_limit = limit.clamp(1, crate::types::MAX_SCAN_LIMIT);
+        let ns_prefix = format!("u:{namespace}:");
+        let full_prefix = namespaced_key(namespace, prefix);
+        let start_key = match start_after {
+            Some(after) => {
+                let mut k = namespaced_key(namespace, after);
+                k.push(0);
+                if k < full_prefix {
+                    full_prefix.clone()
+                } else {
+                    k
+                }
+            }
+            None => full_prefix.clone(),
+        };
+        // Exclusive upper bound for `full_prefix`: increment rightmost non-0xFF byte.
+        let end_key = prefix_upper_bound(&full_prefix);
+        let mut rows = self
+            .engine
+            .scan(&start_key, end_key.as_deref(), eff_limit + 1)?;
+        let has_more = rows.len() > eff_limit;
+        if has_more {
+            rows.truncate(eff_limit);
+        }
+        let items = rows
+            .into_iter()
+            .filter_map(|kv| {
+                kv.key.strip_prefix(ns_prefix.as_bytes()).map(|k| KeyValue {
+                    key: k.to_vec(),
+                    value: kv.value,
+                })
+            })
+            .collect();
+        Ok((items, has_more))
+    }
+
+    /// Discover observed namespaces via a bounded scan of `u:` user keys, returning `(namespaces, truncated)`.
+    pub fn list_namespaces(&self, max_keys: usize) -> Result<(Vec<String>, bool)> {
+        let cap = max_keys.clamp(1, 5000);
+        let rows = self.engine.scan(b"u:", Some(b"u;"), cap + 1)?;
+        let truncated = rows.len() > cap;
+        let mut set = std::collections::BTreeSet::new();
+        for kv in rows.into_iter().take(cap) {
+            if let Some(rest) = kv.key.strip_prefix(b"u:") {
+                if let Some(pos) = rest.iter().position(|&b| b == b':') {
+                    if let Ok(ns) = std::str::from_utf8(&rest[..pos]) {
+                        if !ns.is_empty() {
+                            set.insert(ns.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        Ok((set.into_iter().collect(), truncated))
+    }
+}
+
+fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
+    let mut end = prefix.to_vec();
+    for b in end.iter_mut().rev() {
+        if *b < u8::MAX {
+            *b += 1;
+            return Some(end);
+        }
+    }
+    None
 }
 
 fn validate_namespace(namespace: &str) -> Result<()> {

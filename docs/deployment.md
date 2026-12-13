@@ -37,7 +37,19 @@ python3 scripts/gen_dev_certs.py --out-dir infra/certs --env-out infra/.env --no
 docker compose --env-file infra/.env -f infra/docker-compose.yml up -d --build
 ```
 
-3. Explicit development-only plaintext override (still enforces RBAC tokens):
+3. Launch the **Self-Hosted Developer Edition** container stack (`node1`–`node3` mTLS + `quorum-gateway` REST API & QuorumDB Studio UI on `http://127.0.0.1:8090/studio/` + Prometheus on `http://127.0.0.1:9090/`):
+
+```sh
+docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker-compose.developer-edition.yml up -d --build
+```
+
+4. Launch the standalone **host-native Developer Edition** (spawns 3 mTLS+RBAC `quorum-server` processes + `quorum-gateway` serving Studio & REST API on `http://127.0.0.1:8090/studio/`):
+
+```sh
+python3 scripts/dev_edition.py
+```
+
+5. Explicit development-only plaintext override (still enforces RBAC tokens):
 
 ```sh
 docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker-compose.dev.yml up -d --build
@@ -45,7 +57,7 @@ docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker
 
 ## Container Hardening Summary (`infra/Dockerfile`)
 
-- Multi-stage build pinned to `rust:1.100.1-bookworm` matching `rust-toolchain.toml` (`--locked`).
-- Minimal `debian:bookworm-slim` runtime image with `tini` PID 1 signal handling and `curl` for `HEALTHCHECK` (`GET /health`).
+- Multi-stage build pinned to `rust:1.100.1-bookworm` matching `rust-toolchain.toml` (`--locked`), compiling `quorum`, `quorum-server`, `quorum-gateway`, `quorum-bench`, and `quorum-sim`, and copying static QuorumDB Studio assets into `/opt/quorumdb/studio`.
+- Minimal `debian:bookworm-slim` runtime image with `tini` PID 1 signal handling and `curl` for `HEALTHCHECK` (`GET /health` on nodes, `GET /v1/openapi.json` on gateway).
 - Non-root user `quorumdb` (`10001:10001`), read-only container filesystem (`tmpfs: /tmp`), dropped Linux capabilities (`cap_drop: ALL`).
-- Environment Verification Note: Static Compose configs for both profiles passed validation (`docker compose config --quiet` exit `0`); live container startup could not be executed in the Windows host audit environment because Docker Desktop Engine daemon was not running (container build & startup are validated in `.github/workflows/ci.yml`).
+- Environment Verification Note: On the Windows workstation, `com.docker.service` was stopped and inaccessible without elevated local Administrator privileges (`Cannot open 'com.docker.service'`). Full 3-node mTLS Docker Compose image build, `quorum-gateway` REST write/read, live leader container stop, failover recovery, and container restart are executed end-to-end in `.github/workflows/ci.yml` (`docker-verify` on `ubuntu-latest`). Multi-host independent Linux machine execution was not run because no second physical or cloud Linux VM was provisioned without authorization.

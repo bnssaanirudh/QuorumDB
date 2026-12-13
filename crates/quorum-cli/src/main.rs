@@ -2,9 +2,12 @@
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use quorum_client::{ClusterClient, NodeTarget, UpstreamTlsConfig};
 use quorum_core::raft_storage::disaster_recovery::bootstrap_node_from_qsnap;
+use quorum_core::types::WriteOp;
 use quorum_core::{Engine, EngineError, EngineOptions};
 use tracing_subscriber::EnvFilter;
 
@@ -74,6 +77,57 @@ enum Command {
         /// Target cluster identifier matching snapshot metadata.
         #[arg(long)]
         cluster_id: String,
+    },
+    /// Distributed QuorumDB cluster operations over TCP or Rustls mTLS (`quorum-client`).
+    Cluster {
+        /// Comma-separated cluster node RPC endpoints (`host:port`).
+        #[arg(long, default_value = "127.0.0.1:7101,127.0.0.1:7102,127.0.0.1:7103")]
+        endpoints: String,
+        #[arg(long, default_value = "default")]
+        namespace: String,
+        #[arg(long)]
+        token: Option<String>,
+        #[arg(long)]
+        tls_ca: Option<PathBuf>,
+        #[arg(long)]
+        tls_cert: Option<PathBuf>,
+        #[arg(long)]
+        tls_key: Option<PathBuf>,
+        #[command(subcommand)]
+        sub: ClusterSubcommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ClusterSubcommand {
+    /// Inspect distributed cluster health, leader, term, and replication status.
+    Health,
+    /// Linearizable ReadIndex lookup from cluster leader.
+    Get { key: String },
+    /// Replicated idempotent write committed via Raft majority quorum.
+    Put {
+        key: String,
+        value: String,
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// Replicated tombstone delete committed via Raft majority quorum.
+    Delete {
+        key: String,
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// Linearizable paginated prefix scan.
+    Scan {
+        #[arg(long, default_value = "")]
+        prefix: String,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Resolve RequestId outcome using SHA-256 payload digest.
+    Resolve {
+        request_id: String,
+        payload_hash: String,
     },
 }
 
@@ -236,6 +290,29 @@ fn run(cli: Cli) -> Result<(), EngineError> {
         return Ok(());
     }
 
+    if let Command::Cluster {
+        endpoints,
+        namespace,
+        token,
+        tls_ca,
+        tls_cert,
+        tls_key,
+        sub,
+    } = cli.command
+    {
+        let resolved_tok = token.or_else(|| std::env::var("QUORUM_TOKEN").ok());
+        return run_cluster_cmd(
+            &endpoints,
+            &namespace,
+            resolved_tok.as_deref(),
+            tls_ca,
+            tls_cert,
+            tls_key,
+            sub,
+            cli.json,
+        );
+    }
+
     let enc = cli.encoding;
     if matches!(cli.command, Command::Init)
         && (cli.db.join("MANIFEST").exists() || cli.db.join("wal-00000001.log").exists())
@@ -359,7 +436,178 @@ fn run(cli: Cli) -> Result<(), EngineError> {
                 serde_json::to_string_pretty(&stats).unwrap_or_default()
             );
         }
-        Command::RestoreCluster { .. } => unreachable!("handled prior to Engine::open"),
+        Command::RestoreCluster { .. } | Command::Cluster { .. } => {
+            unreachable!("handled prior to Engine::open")
+        }
+    }
+    Ok(())
+}
+
+fn map_cli_rpc_err(err: quorum_client::ClientError) -> EngineError {
+    match err {
+        quorum_client::ClientError::BadRequest(s) => EngineError::InvalidInput(s),
+        quorum_client::ClientError::Auth(s) | quorum_client::ClientError::Unavailable(s) => {
+            EngineError::Io {
+                op: "cluster_rpc",
+                source: std::io::Error::other(s),
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_cluster_cmd(
+    endpoints: &str,
+    namespace: &str,
+    token: Option<&str>,
+    tls_ca: Option<PathBuf>,
+    tls_cert: Option<PathBuf>,
+    tls_key: Option<PathBuf>,
+    sub: ClusterSubcommand,
+    json_out: bool,
+) -> Result<(), EngineError> {
+    let targets: Vec<NodeTarget> = endpoints
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(NodeTarget::new)
+        .collect();
+    let tls = tls_ca.map(|ca| UpstreamTlsConfig {
+        ca_cert: ca,
+        client_cert: tls_cert,
+        client_key: tls_key,
+        server_name_override: None,
+    });
+    let client = ClusterClient::new(targets, tls, Duration::from_secs(3))
+        .map_err(EngineError::InvalidInput)?;
+
+    match sub {
+        ClusterSubcommand::Health => {
+            let status = client.cluster_status(token);
+            if json_out {
+                println!("{}", serde_json::json!({ "ok": true, "nodes": status }));
+            } else {
+                for n in status {
+                    println!(
+                        "{} connected={} node={:?} role={:?} term={:?} commit={:?} applied={:?}",
+                        n.endpoint,
+                        n.connected,
+                        n.node_id,
+                        n.role,
+                        n.term,
+                        n.commit_index,
+                        n.last_applied
+                    );
+                }
+            }
+        }
+        ClusterSubcommand::Get { key } => {
+            let (val, leader) = client
+                .get(namespace, key.as_bytes(), token)
+                .map_err(map_cli_rpc_err)?;
+            if json_out {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "ok": true,
+                        "found": val.is_some(),
+                        "value_utf8": val.as_ref().and_then(|v| String::from_utf8(v.clone()).ok()),
+                        "leader_hint": leader,
+                    })
+                );
+            } else if let Some(v) = val {
+                println!("{}", String::from_utf8_lossy(&v));
+            }
+        }
+        ClusterSubcommand::Put {
+            key,
+            value,
+            request_id,
+        } => {
+            let (rid, phash, st) = client
+                .batch_commit(
+                    namespace,
+                    request_id,
+                    vec![WriteOp::Put {
+                        key: key.into_bytes(),
+                        value: value.into_bytes(),
+                    }],
+                    token,
+                )
+                .map_err(map_cli_rpc_err)?;
+            if json_out {
+                println!(
+                    "{}",
+                    serde_json::json!({ "ok": true, "request_id": rid, "payload_hash": phash, "status": st })
+                );
+            } else {
+                println!("committed request_id={rid} payload_hash={phash} status={st:?}");
+            }
+        }
+        ClusterSubcommand::Delete { key, request_id } => {
+            let (rid, phash, st) = client
+                .batch_commit(
+                    namespace,
+                    request_id,
+                    vec![WriteOp::Delete {
+                        key: key.into_bytes(),
+                    }],
+                    token,
+                )
+                .map_err(map_cli_rpc_err)?;
+            if json_out {
+                println!(
+                    "{}",
+                    serde_json::json!({ "ok": true, "request_id": rid, "payload_hash": phash, "status": st })
+                );
+            } else {
+                println!("deleted request_id={rid} status={st:?}");
+            }
+        }
+        ClusterSubcommand::Scan { prefix, limit } => {
+            let (rows, has_more, _) = client
+                .scan(namespace, prefix.into_bytes(), None, limit, token)
+                .map_err(map_cli_rpc_err)?;
+            if json_out {
+                let items: Vec<serde_json::Value> = rows
+                    .into_iter()
+                    .map(|(k, v)| {
+                        serde_json::json!({
+                            "key": String::from_utf8_lossy(&k),
+                            "value": String::from_utf8_lossy(&v),
+                        })
+                    })
+                    .collect();
+                println!(
+                    "{}",
+                    serde_json::json!({ "ok": true, "has_more": has_more, "entries": items })
+                );
+            } else {
+                for (k, v) in rows {
+                    println!(
+                        "{} = {}",
+                        String::from_utf8_lossy(&k),
+                        String::from_utf8_lossy(&v)
+                    );
+                }
+            }
+        }
+        ClusterSubcommand::Resolve {
+            request_id,
+            payload_hash,
+        } => {
+            let (st, leader) = client
+                .resolve_txn(&request_id, &payload_hash, token)
+                .map_err(map_cli_rpc_err)?;
+            if json_out {
+                println!(
+                    "{}",
+                    serde_json::json!({ "ok": true, "request_id": request_id, "status": st, "leader_hint": leader })
+                );
+            } else {
+                println!("status={st:?} leader={leader:?}");
+            }
+        }
     }
     Ok(())
 }

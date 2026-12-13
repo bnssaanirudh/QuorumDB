@@ -368,6 +368,16 @@ pub enum WireRequest {
         key: Vec<u8>,
         auth_token: Option<String>,
     },
+    Scan {
+        protocol_version: u16,
+        namespace: String,
+        #[serde(default)]
+        prefix: Vec<u8>,
+        #[serde(default)]
+        start_after: Option<Vec<u8>>,
+        limit: usize,
+        auth_token: Option<String>,
+    },
     BatchCommit {
         protocol_version: u16,
         namespace: String,
@@ -398,6 +408,15 @@ pub enum WireRequest {
         expected_digest: String,
         auth_token: Option<String>,
     },
+    WhoAmI {
+        protocol_version: u16,
+        auth_token: Option<String>,
+    },
+    ListNamespaces {
+        protocol_version: u16,
+        max_scan: usize,
+        auth_token: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -417,6 +436,14 @@ pub enum WireResponse {
     Get {
         ok: bool,
         value: Option<Vec<u8>>,
+        leader_hint: Option<NodeId>,
+        error: Option<String>,
+    },
+    Scan {
+        ok: bool,
+        #[serde(with = "b64_kv_list")]
+        entries: Vec<(Vec<u8>, Vec<u8>)>,
+        has_more: bool,
         leader_hint: Option<NodeId>,
         error: Option<String>,
     },
@@ -453,6 +480,18 @@ pub enum WireResponse {
     },
     Simple {
         ok: bool,
+        error: Option<String>,
+    },
+    WhoAmI {
+        ok: bool,
+        role: Option<String>,
+        cluster_id: Option<String>,
+        error: Option<String>,
+    },
+    Namespaces {
+        ok: bool,
+        namespaces: Vec<String>,
+        truncated: bool,
         error: Option<String>,
     },
 }

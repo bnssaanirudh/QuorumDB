@@ -1,6 +1,6 @@
 # Security Architecture & Hardening (`crates/quorum-server/src/security.rs`)
 
-QuorumDB uses maintained Rust cryptography (`rustls` v0.23 with `ring`, `rustls-webpki`, `rustls-pemfile`) with zero custom cryptographic primitives.
+QuorumDB uses maintained Rust cryptography (`rustls` v0.23 with `ring`, `rustls-webpki`, and `rustls-pki-types` native PEM parsing — eliminating `rustls-pemfile`) with zero custom cryptographic primitives.
 
 ## Transport Security (`TlsSettings`)
 
@@ -17,7 +17,7 @@ QuorumDB uses maintained Rust cryptography (`rustls` v0.23 with `ring`, `rustls-
 
 | Token Flag / Env | Granted Permissions | Denied Operations |
 |---|---|---|
-| `--ro-token` / `QUORUM_RO_TOKENS` | `Get`, `TxnStatus`, `ClusterStatus`, full `/health` | `BatchCommit`, `SnapshotExport*`, `SnapshotRestore`, `/metrics`, `Raft` RPCs |
+| `--ro-token` / `QUORUM_RO_TOKENS` | `Get`, `Scan` (linearizable prefix read), `TxnStatus`, `ClusterStatus`, full `/health` | `BatchCommit`, `SnapshotExport*`, `SnapshotRestore`, `/metrics`, `Raft` RPCs |
 | `--rw-token` / `QUORUM_RW_TOKENS` | All `RO` permissions + `BatchCommit` | `SnapshotExport*`, `SnapshotRestore`, `/metrics`, `Raft` RPCs |
 | `--admin-token` / `QUORUM_ADMIN_TOKENS` | All `RW` permissions + `SnapshotExport*`, `SnapshotRestore` (1-node only), HTTP `/metrics` | `Raft` internal peer RPCs |
 | `--peer-token` / `QUORUM_PEER_TOKEN` | Internal `Raft` peer RPCs (`from_node` + SAN check) | All client & admin RPCs (`Get`, `BatchCommit`, `SnapshotExport*`, `/metrics`) |
@@ -30,4 +30,5 @@ All token comparisons use constant-time byte equality (`ct_eq`). Secret fields a
 - `MAX_FRAME_BYTES = 8 MiB` checked before allocating frame buffers.
 - `MAX_ACTIVE_CLIENT_THREADS = 256` and `MAX_ACTIVE_METRICS_THREADS = 64` cap concurrent socket threads.
 - Stream read/write timeouts (`3s` client/TLS handshake, bounded peer timeouts via `PeerPool` `sync_channel(64)`).
-- Dependency check: `.github/workflows/ci.yml` executes `rustsec/audit-check@v2`.
+- Dependency check: `.github/workflows/ci.yml` and `.github/workflows/release.yml` execute `cargo audit --deny warnings` via `taiki-e/install-action@cargo-audit`.
+- Gateway upstream security: `quorum-gateway` connects to cluster nodes over mTLS + X.509 SAN validation and forwards caller Bearer tokens unmodified so server-side RBAC remains authoritative.

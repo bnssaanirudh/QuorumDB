@@ -24,7 +24,8 @@
       <a href="#learn-more" class="rail-link" data-section="learn-more">06. Q&amp;A</a>
     </nav>
     <div class="rail-meta">
-      <span class="version-note">v0.2.0 · safe Rust</span>
+      <span class="version-note">v0.3.0 · safe Rust</span>
+      <a href="/studio/" class="rail-btn" style="text-decoration:none;margin-right:6px;">Open Studio</a>
       <button type="button" class="rail-btn" id="consoleToggle" aria-expanded="false">Trace Log</button>
     </div>
   </header>
@@ -54,14 +55,15 @@
     </a>
     <div class="dock-items">
       <a href="#storage-layer">Disk Engine</a>
-      <a href="#consensus-layer">Failover</a>
-      <a href="#simulation-layer">Fault Lab</a>
+      <a href="#consensus-layer">Labs: Failover</a>
+      <a href="#simulation-layer">Labs: Fault Sim</a>
       <a href="#benchmarks">Benchmarks</a>
+      <a href="#docs-portal">Docs &amp; SDKs</a>
       <a href="#learn-more">Q&amp;A</a>
     </div>
-    <a href="#consensus-layer" class="dock-action">
+    <a href="/studio/" class="dock-action">
       <span class="dock-plus">+</span>
-      <span>Try Failover Lab</span>
+      <span>Launch Studio</span>
     </a>
   </nav>
 
@@ -527,13 +529,67 @@
 
           <div class="faq-item">
             <button type="button" class="faq-q" aria-expanded="false">
-              <span>What can QuorumDB NOT do yet?</span>
+              <span>What are QuorumDB v0.3.0&apos;s explicit scope boundaries?</span>
               <span class="faq-plus">+</span>
             </button>
             <div class="faq-a">
-              <p>QuorumDB v0.2.0 is a portfolio/research system, not production financial infrastructure: it uses a fixed 3-node membership, executes transactions serially without MVCC snapshots, uses manual snapshot export/restore rather than automated Raft log compaction, and has only been benchmarked on WSL2 <code>ext4</code> (not bare-metal NVMe servers or live GitHub Actions CI).</p>
+              <p>QuorumDB <code>v0.3.0</code> (Self-Hosted Developer Edition) includes segmented Raft logs, policy-driven <code>QSNP</code> snapshot compaction and chunked <code>InstallSnapshot</code>, <code>{1, 3, 5}</code> static membership, offline <code>restore-cluster</code> disaster recovery, Rustls TLS/mTLS + RBAC, and QuorumDB Studio over <code>quorum-gateway</code>. It still intentionally omits dynamic live membership reconfiguration, multi-statement MVCC SQL transactions, Byzantine fault tolerance, and hosted QuorumDB Cloud provisioning (preview roadmap only).</p>
             </div>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================
+         06B. SEARCHABLE DOCS PORTAL, SELF-HOSTED DOWNLOADS & EVIDENCE CENTER
+         ========================================================= -->
+    <section class="chapter" id="docs-portal" data-section="docs-portal" style="padding-top:40px;padding-bottom:60px;">
+      <div class="chapter-inner reveal">
+        <div class="chapter-head">
+          <p class="chapter-label">06B. DEVELOPER PLATFORM · DOCS · SELF-HOSTED EDITION</p>
+          <h2>Documentation Portal &amp; Self-Hosted Downloads</h2>
+          <p>Search verified system documentation, copy SDK quickstarts, inspect recorded campaign provenance via <code>/v1/evidence</code>, or launch QuorumDB Studio directly.</p>
+        </div>
+
+        <div style="margin:20px 0;display:flex;gap:12px;flex-wrap:wrap;align-items:center;">
+          <input id="docsSearchInput" type="search" aria-label="Search QuorumDB documentation topics" placeholder="Filter docs (e.g. mTLS, ReadIndex, RequestId, Docker, TypeScript, Python)..." style="flex:1;min-width:260px;padding:10px 14px;border-radius:10px;border:1px solid rgba(94,255,136,0.28);background:rgba(11,15,13,0.75);color:#f1f5f9;font-family:inherit;" />
+          <a href="/studio/" class="btn-dark" style="text-decoration:none;">Open QuorumDB Studio</a>
+        </div>
+
+        <div id="docsSearchGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px;">
+          <article class="doc-card" data-keywords="quickstart install docker self-hosted dev_edition studio" style="padding:18px;border-radius:12px;border:1px solid rgba(94,255,136,0.2);background:rgba(17,23,20,0.85);">
+            <h3 style="margin:0 0 8px;">Self-Hosted Quickstart</h3>
+            <p style="font-size:0.9rem;opacity:0.85;margin:0 0 8px;">Run a secured 3-node mTLS cluster + Axum gateway + QuorumDB Studio locally via <code>python3 scripts/dev_edition.py</code> or Docker Compose.</p>
+            <code style="font-size:0.8rem;color:#5EFF88;">docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker-compose.developer-edition.yml up -d --build</code>
+          </article>
+          <article class="doc-card" data-keywords="consistency readindex linearizability atomic batch requestid idempotency" style="padding:18px;border-radius:12px;border:1px solid rgba(94,255,136,0.2);background:rgba(17,23,20,0.85);">
+            <h3 style="margin:0 0 8px;">Consistency &amp; Batch Semantics</h3>
+            <p style="font-size:0.9rem;opacity:0.85;margin:0;">Single-key and multi-key writes execute as atomic <code>BatchCommit</code> Raft entries; reads confirm leadership via quorum <code>ReadIndex</code>. Ambiguous timeouts resolve safely using <code>RequestId</code> + SHA-256 <code>PayloadHash</code>.</p>
+          </article>
+          <article class="doc-card" data-keywords="sdk python typescript rust cli openapi rest" style="padding:18px;border-radius:12px;border:1px solid rgba(94,255,136,0.2);background:rgba(17,23,20,0.85);">
+            <h3 style="margin:0 0 8px;">SDKs &amp; Cluster CLI</h3>
+            <p style="font-size:0.9rem;opacity:0.85;margin:0;">Official clients: <code>sdk/python</code> (<code>quorumdb</code>), <code>sdk/typescript</code> (<code>@quorumdb/client</code>), <code>crates/quorum-client</code> (Rust), and <code>quorum cluster</code> CLI commands over REST OpenAPI 3.1 or mTLS TCP.</p>
+          </article>
+          <article class="doc-card" data-keywords="security tls mtls rbac audit csrf ssrf" style="padding:18px;border-radius:12px;border:1px solid rgba(94,255,136,0.2);background:rgba(17,23,20,0.85);">
+            <h3 style="margin:0 0 8px;">Security, TLS/mTLS &amp; RBAC</h3>
+            <p style="font-size:0.9rem;opacity:0.85;margin:0;">Inter-node Raft enforces X.509 SAN binding (<code>quorumdb-node-&lt;id&gt;</code>) + Rustls mTLS. Gateway enforces <code>HttpOnly; SameSite=Strict</code> cookie sessions, CSRF verification, and SSRF diagnostics protection.</p>
+          </article>
+          <article class="doc-card" data-keywords="backup snapshot compaction installsnapshot restore-cluster disaster recovery" style="padding:18px;border-radius:12px;border:1px solid rgba(94,255,136,0.2);background:rgba(17,23,20,0.85);">
+            <h3 style="margin:0 0 8px;">Snapshots &amp; Offline Recovery</h3>
+            <p style="font-size:0.9rem;opacity:0.85;margin:0;">Policy compaction writes streaming SHA-256 <code>.qsnap</code> checkpoints; lagging followers catch up via chunked <code>InstallSnapshot</code>. Disaster recovery bootstraps empty clusters via <code>quorum restore-cluster</code>.</p>
+          </article>
+          <article class="doc-card" data-keywords="cloud roadmap status playground availability limitations" style="padding:18px;border-radius:12px;border:1px solid rgba(94,255,136,0.2);background:rgba(17,23,20,0.85);">
+            <h3 style="margin:0 0 8px;">Cloud &amp; Playground Status</h3>
+            <p style="font-size:0.9rem;opacity:0.85;margin:0;"><strong>Self-Hosted Edition:</strong> Available. <strong>Managed Cloud:</strong> Roadmap preview only (not provisioned). <strong>Labs Mode 1:</strong> Educational browser sim; <strong>Labs Mode 2:</strong> Isolated local cluster only.</p>
+          </article>
+        </div>
+
+        <div id="evidence-center" style="margin-top:24px;padding:18px;border-radius:12px;border:1px solid rgba(94,255,136,0.25);background:rgba(11,15,13,0.9);">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <strong>Engineering Evidence Center (Live <code>/v1/evidence</code> Check)</strong>
+            <span id="evidenceStatusBadge" style="font-family:monospace;font-size:0.8rem;color:#5EFF88;">Checking…</span>
+          </div>
+          <pre id="evidenceJsonPreview" style="margin:10px 0 0;font-size:0.78rem;max-height:220px;overflow:auto;color:#cbd5e1;">Connecting to gateway /v1/evidence…</pre>
         </div>
       </div>
     </section>

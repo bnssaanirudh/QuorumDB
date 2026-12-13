@@ -58,14 +58,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: rustsec/audit-check@v2
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          toolchain: "1.100.1"
+      - uses: taiki-e/install-action@cargo-audit
+      - run: cargo audit --deny warnings
 
   # Tier 2: Extended Integration, Cluster Security & Docker Verification
   cluster-and-sdk-integration:
     name: Full Distributed, TLS/RBAC & Python SDK E2E
-    needs: [fmt, clippy]
+    needs: [fmt, clippy, security-audit]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -73,28 +75,107 @@ jobs:
         with:
           toolchain: "1.100.1"
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build & test TypeScript SDK and React QuorumDB Studio
+        run: |
+          (cd sdk/typescript && npm ci --no-audit --no-fund && npm run typecheck && npm run build && npm test)
+          (cd studio-src && npm ci --no-audit --no-fund && npm test && npm run build)
       - run: cargo test --workspace --all-features --locked
       - run: cargo build --release --workspace --locked
       - name: Verify dev certificate generator & Python SDK failover/mTLS/RBAC suite
         run: |
           python3 scripts/gen_dev_certs.py --out-dir /tmp/ci-certs --env-out /tmp/ci.env --nodes 3
           rm -rf /tmp/ci-certs /tmp/ci.env
+          python3 -m unittest discover -s sdk/python/tests -v
           python3 scripts/test_python_sdk_cluster.py
           python3 scripts/test_live_control_plane.py
-          python3 scripts/run_full_v2_demo.py
+          python3 scripts/test_studio_and_dev_edition.py
+          python3 scripts/run_full_v2_demo.py --input data/fixtures/ci_smoke_records.jsonl --max-records 60 --output /tmp/ci_v2_demo.json
 
   docker-verify:
-    name: Hardened Docker Image & Compose Validation
+    name: Hardened Docker Image & Live Compose Cluster Validation
     needs: [fmt, clippy]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Validate Compose profiles & build multi-stage runtime image
+      - name: Validate Compose profiles, build multi-stage runtime image & run live mTLS cluster E2E
         run: |
           docker compose --env-file infra/.env.example -f infra/docker-compose.yml config --quiet
           docker compose --env-file infra/.env.example -f infra/docker-compose.yml -f infra/docker-compose.dev.yml config --quiet
+          docker compose --env-file infra/.env.example -f infra/docker-compose.yml -f infra/docker-compose.developer-edition.yml config --quiet
           docker build -f infra/Dockerfile -t quorumdb:ci-check .
           docker run --rm --entrypoint /usr/local/bin/quorum-server quorumdb:ci-check --version
+          python3 scripts/gen_dev_certs.py --out-dir infra/certs --env-out infra/.env --nodes 3
+          trap 'docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker-compose.developer-edition.yml down -v; rm -rf infra/certs infra/.env' EXIT
+          docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker-compose.developer-edition.yml up -d --build
+          python3 - <<'PY'
+          import json, time, urllib.request
+          env = dict(l.split("=", 1) for l in open("infra/.env").read().splitlines() if "=" in l)
+          ro, rw = env["QUORUM_RO_TOKENS"], env["QUORUM_RW_TOKENS"]
+          deadline = time.time() + 45
+          health = None
+          while time.time() < deadline:
+              try:
+                  req = urllib.request.Request("http://127.0.0.1:8090/v1/health", headers={"Authorization": f"Bearer {ro}"})
+                  with urllib.request.urlopen(req, timeout=2) as r:
+                      health = json.loads(r.read())
+                  if health.get("status") == "ok" and health.get("leader_id"):
+                      break
+              except Exception:
+                  pass
+              time.sleep(0.5)
+          assert health and health.get("status") == "ok", f"unhealthy: {health}"
+          req = urllib.request.Request(
+              "http://127.0.0.1:8090/v1/kv/docker/smoke",
+              data=json.dumps({"value": "container-ok"}).encode(),
+              headers={"Authorization": f"Bearer {rw}", "Content-Type": "application/json"},
+              method="PUT",
+          )
+          with urllib.request.urlopen(req, timeout=5) as r:
+              assert json.loads(r.read())["ok"] is True
+          req = urllib.request.Request("http://127.0.0.1:8090/v1/kv/docker/smoke", headers={"Authorization": f"Bearer {ro}"})
+          with urllib.request.urlopen(req, timeout=5) as r:
+              assert json.loads(r.read())["value_utf8"] == "container-ok"
+          print(f"Docker Developer Edition smoke passed; leader=node{health['leader_id']}")
+          PY
+          LEADER_ID=$(python3 - <<'PY'
+          import json, urllib.request
+          env = dict(l.split("=", 1) for l in open("infra/.env").read().splitlines() if "=" in l)
+          req = urllib.request.Request("http://127.0.0.1:8090/v1/health", headers={"Authorization": "Bearer " + env["QUORUM_RO_TOKENS"]})
+          print(json.loads(urllib.request.urlopen(req).read())["leader_id"])
+          PY
+          )
+          docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker-compose.developer-edition.yml stop "node${LEADER_ID}"
+          python3 - <<'PY'
+          import json, time, urllib.request
+          env = dict(l.split("=", 1) for l in open("infra/.env").read().splitlines() if "=" in l)
+          ro, rw = env["QUORUM_RO_TOKENS"], env["QUORUM_RW_TOKENS"]
+          deadline = time.time() + 20
+          recovered = False
+          while time.time() < deadline:
+              try:
+                  req = urllib.request.Request("http://127.0.0.1:8090/v1/kv/docker/smoke", headers={"Authorization": f"Bearer {ro}"})
+                  with urllib.request.urlopen(req, timeout=2) as r:
+                      if json.loads(r.read()).get("value_utf8") == "container-ok":
+                          recovered = True
+                          break
+              except Exception:
+                  pass
+              time.sleep(0.5)
+          assert recovered, "failed failover read in Docker Compose"
+          req = urllib.request.Request(
+              "http://127.0.0.1:8090/v1/kv/docker/failover",
+              data=json.dumps({"value": "survived"}).encode(),
+              headers={"Authorization": f"Bearer {rw}", "Content-Type": "application/json"},
+              method="PUT",
+          )
+          with urllib.request.urlopen(req, timeout=5) as r:
+              assert json.loads(r.read())["ok"] is True
+          print("Docker failover write+read succeeded with 1 node stopped")
+          PY
+          docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker-compose.developer-edition.yml start "node${LEADER_ID}"
 
   # Tier 3: Scheduled / Manual Long-Running Fault Campaign
   scheduled-reliability:

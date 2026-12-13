@@ -8,18 +8,22 @@ QuorumDB is a safe-Rust (`#![forbid(unsafe_code)]`) replicated transactional key
 |---|---|---|
 | `quorum-core` | Storage engine, Raft state machine, segmented Raft persistence, transactional idempotency | `engine.rs`, `wal.rs`, `sstable.rs`, `raft.rs`, `raft_storage/*`, `txn.rs` |
 | `quorum-server` | Multi-threaded TCP/TLS server, static membership validation, RBAC, HTTP `/health` & `/metrics` | `node.rs`, `membership.rs`, `security.rs`, `protocol.rs` |
+| `quorum-gateway` | HTTP/1.1 REST API (`OpenAPI 3.1`), linearizable paginated Data Explorer, upstream mTLS/leader-caching proxy, and Studio host | `client.rs`, `http.rs`, `main.rs` |
 | `quorum-cli` | Single-node DB administration and offline disaster recovery (`restore-cluster`) | `main.rs` |
 | `quorum-sim` | Deterministic discrete-event cluster simulator, independent ledger oracle, Wing & Gong linearizability checker | `sim.rs`, `oracle.rs`, `history_checker.rs`, `explorer.rs` |
 | `quorum-bench` | SEC EDGAR ingestion, Twitter cache trace replay, matched storage benchmark driver | `main.rs` |
-| `sdk/python/quorumdb` | Persistent TCP/TLS Python client SDK with automatic leader discovery and `RequestId` retry resolution | `__init__.py` |
+| `sdk/python/quorumdb` | Persistent TCP/TLS Python client SDK with automatic leader discovery, `scan_prefix`, and `RequestId` retry resolution | `__init__.py` |
+| `studio/` | Customer-facing Self-Hosted QuorumDB Studio UI (Data Explorer, Cluster Overview, Txns & Snapshots, Onboarding, Session RBAC) | `index.html`, `studio.css`, `studio.js` |
 
 ## High-Level System Topology
 
 ```mermaid
 flowchart LR
     Client["Client / Python SDK (TCP or TLS/mTLS + Bearer Token)"] -->|Length-prefixed WireRequest| Net["quorum-server Listener + RBAC"]
+    Studio["QuorumDB Studio / HTTP Client"] -->|HTTP/1.1 REST + Bearer| GW["quorum-gateway (http.rs + ClusterClient)"]
+    GW -->|Upstream mTLS + WireRequest| Net
     Net -->|Peer Raft RPCs (Mandatory mTLS SAN check)| Peers["Peer QuorumDB Nodes (1, 3, or 5 Static Members)"]
-    Net -->|Client BatchCommit / Get / SnapshotExport| Coord["RaftNode&lt;SegmentedRaftStore&gt; + TxnEngine"]
+    Net -->|Client BatchCommit / Get / Scan / SnapshotExport| Coord["RaftNode&lt;SegmentedRaftStore&gt; + TxnEngine"]
     Coord -->|Append / Truncate / Rotate| RaftLog["raft_storage (QRHS + QRLG + QRRM + QSNP)"]
     Coord -->|Atomic WAL Batch + SSTables| LSM["Engine (QWAL + MemTable + QSST + QMAN)"]
     Prom["Prometheus / Control Plane"] -->|HTTP GET /metrics + Bearer| Net

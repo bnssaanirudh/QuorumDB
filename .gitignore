@@ -61,3 +61,19 @@ tmp.*
 /CORRECTNESS_AUDIT_V030.md
 /RISK_REGISTER_V030.md
 /EVIDENCE_REGISTER_V030.md
+
+# Local QuorumDB Studio planning docs (kept local, excluded from Git)
+/PRODUCT_ROADMAP.md
+/STUDIO_TASKLIST.md
+/UX_ARCHITECTURE.md
+/API_CONTRACTS.md
+/CUSTOMER_JOURNEYS.md
+/SECURITY_REGISTER.md
+/STUDIO_ACCEPTANCE_MATRIX.md
+
+# Frontend build outputs and dependencies
+**/node_modules/
+/studio-src/dist/
+/sdk/typescript/dist/
+/playwright-report/
+**/test-results/

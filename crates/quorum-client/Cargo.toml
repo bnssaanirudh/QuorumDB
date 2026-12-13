@@ -1,0 +1,14 @@
+[package]
+name = "quorum-client"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Safe-Rust distributed QuorumDB TCP/mTLS client library, connection diagnostics, and native command executor"
+
+[dependencies]
+quorum-core = { path = "../quorum-core" }
+quorum-server = { path = "../quorum-server" }
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true

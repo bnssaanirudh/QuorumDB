@@ -1,0 +1,7 @@
+[tool.mypy]
+mypy_path = "sdk/python"
+python_version = "3.12"
+warn_unused_configs = true
+
+[tool.ruff.lint]
+ignore = ["E402"]

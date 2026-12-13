@@ -82,7 +82,7 @@
     traceOut.textContent += `[${t}] ${line}\n`;
     traceOut.scrollTop = traceOut.scrollHeight;
   }
-  logTrace("QuorumDB learning guide ready (v0.3.0-rc1 · safe Rust).");
+  logTrace("QuorumDB learning guide ready (v0.3.0 · safe Rust).");
 
   traceBtn?.addEventListener("click", () => {
     const hidden = drawer.hasAttribute("hidden");
@@ -403,14 +403,14 @@
           const q4 = w.quorumdb.concurrency_matrix.find((c) => c.clients === 4) || w.quorumdb.concurrency_matrix[0];
           const e4 = w.etcd.concurrency_matrix.find((c) => c.clients === 4) || w.etcd.concurrency_matrix[0];
           return `<tr>
-            <td><code>${w.workload} (${w.val_bytes}B)</code></td>
-            <td>c=${q4.clients}: ${Math.round(q4.ops_per_sec).toLocaleString()} ops/s (p99 ${q4.p99_ms} ms)</td>
-            <td>c=${e4.clients}: ${Math.round(e4.ops_per_sec).toLocaleString()} ops/s (p99 ${e4.p99_ms} ms)</td>
-            <td>${w.quorumdb.failover_commit_ms} ms vs ${w.etcd.failover_commit_ms} ms</td>
+            <td><code>${escapeHtml(w.workload)} (${escapeHtml(w.val_bytes)}B)</code></td>
+            <td>c=${escapeHtml(q4.clients)}: ${Math.round(q4.ops_per_sec).toLocaleString()} ops/s (p99 ${escapeHtml(q4.p99_ms)} ms)</td>
+            <td>c=${escapeHtml(e4.clients)}: ${Math.round(e4.ops_per_sec).toLocaleString()} ops/s (p99 ${escapeHtml(e4.p99_ms)} ms)</td>
+            <td>${escapeHtml(w.quorumdb.failover_commit_ms)} ms vs ${escapeHtml(w.etcd.failover_commit_ms)} ms</td>
           </tr>`;
         }).join("");
         const mtls = repV3.quorumdb_mtls_overhead_sample?.concurrency_matrix?.[0];
-        const mtlsNote = mtls ? ` mTLS (rw50_50 c=1): ${Math.round(mtls.ops_per_sec).toLocaleString()} ops/s (p50 ${mtls.p50_ms} ms).` : "";
+        const mtlsNote = mtls ? ` mTLS (rw50_50 c=1): ${Math.round(mtls.ops_per_sec).toLocaleString()} ops/s (p50 ${escapeHtml(mtls.p50_ms)} ms).` : "";
         explorerBody.innerHTML = `
           <p style="margin-top:0;color:var(--ink-muted);font-size:13.5px;">[RECORDED ARTIFACT: replicated_vs_etcd_v030.json] Matched 300ms election timeout &amp; persistent connections (c=1..32).${mtlsNote}</p>
           <table class="data-table">
@@ -431,13 +431,13 @@
         const maxV = Math.max(c.quorumdb.median_ops_per_sec, c.rocksdb.median_ops_per_sec, 1);
         return `
           <div class="chart-row">
-            <div class="chart-label"><span>${c.cell} (p99.9: ${c.quorumdb.median_p99_9_us}us vs ${c.rocksdb.median_p99_9_us}us)</span><span>QuorumDB: ${Math.round(c.quorumdb.median_ops_per_sec).toLocaleString()} ops/s (${(c.quorumdb.median_disk_bytes/1024).toFixed(0)} KB) · RocksDB 9.11.2: ${Math.round(c.rocksdb.median_ops_per_sec).toLocaleString()} ops/s (${(c.rocksdb.median_disk_bytes/1024).toFixed(0)} KB)</span></div>
+            <div class="chart-label"><span>${escapeHtml(c.cell)} (p99.9: ${escapeHtml(c.quorumdb.median_p99_9_us)}us vs ${escapeHtml(c.rocksdb.median_p99_9_us)}us)</span><span>QuorumDB: ${Math.round(c.quorumdb.median_ops_per_sec).toLocaleString()} ops/s (${(c.quorumdb.median_disk_bytes/1024).toFixed(0)} KB) · RocksDB 9.11.2: ${Math.round(c.rocksdb.median_ops_per_sec).toLocaleString()} ops/s (${(c.rocksdb.median_disk_bytes/1024).toFixed(0)} KB)</span></div>
             <div class="bar-track"><div class="bar-q" data-w="${(c.quorumdb.median_ops_per_sec / maxV) * 100}%"></div></div>
             <div class="bar-track"><div class="bar-base" data-w="${(c.rocksdb.median_ops_per_sec / maxV) * 100}%"></div></div>
           </div>
         `;
       }).join("");
-      explorerBody.innerHTML = `<p style="margin-top:0;color:var(--ink-muted);font-size:13.5px;">[RECORDED ARTIFACT: storage_vs_rocksdb_v030.json] Equal per-write sync_all durability on ${rv3.environment?.os || "local disk"}. RocksDB leads on cached read-only &amp; ~6x compressed SSTable size.</p>${rows}`;
+      explorerBody.innerHTML = `<p style="margin-top:0;color:var(--ink-muted);font-size:13.5px;">[RECORDED ARTIFACT: storage_vs_rocksdb_v030.json] Equal per-write sync_all durability on ${escapeHtml(rv3.environment?.os || "local disk")}. RocksDB leads on cached read-only &amp; ~6x compressed SSTable size.</p>${rows}`;
       animateBars();
     } else if (tab === "datasets") {
       const { sec, twitter1m, dr_live_demo } = liveData.datasets || {};
@@ -446,10 +446,10 @@
         <table class="data-table">
           <thead><tr><th>Recorded Workload / Experiment</th><th>Volume</th><th>Observed Result</th><th>Integrity Check</th></tr></thead>
           <tbody>
-            <tr><td>SEC EDGAR Submissions</td><td>${sec ? `${sec.records_ingested.toLocaleString()} filings` : "Unavailable"}</td><td>${sec ? `${sec.elapsed_ms.toFixed(2)} ms` : "Unavailable"}</td><td><code>${sec ? `match=${sec.oracle_match}` : "Unavailable"}</code></td></tr>
-            <tr><td>Twitter Trace (cluster001 — 1M ops)</td><td>${twitter1m ? `${twitter1m.ops_replayed.toLocaleString()} ops` : "Unavailable"}</td><td>${twitter1m ? `${Math.round(twitter1m.ops_per_sec).toLocaleString()} ops/s (${twitter1m.elapsed_sec.toFixed(3)}s)` : "Unavailable"}</td><td><code>${twitter1m ? `match=${twitter1m.oracle_match}` : "Unavailable"}</code></td></tr>
-            <tr><td>Live Cluster-A -&gt; Offline DR -&gt; Cluster-B</td><td>${dr_live_demo ? `${dr_live_demo.sec_records_imported} filings` : "Unavailable"}</td><td>${dr_live_demo ? `${dr_live_demo.failover_reelection_ms} ms failover` : "Unavailable"}</td><td><code>${dr_live_demo ? `digest=${dr_live_demo.cluster_a_export_digest}` : "Unavailable"}</code></td></tr>
-            <tr><td>Sustained 20s Multi-Failover &amp; Compaction</td><td>${sus ? `${sus.acknowledged_writes.toLocaleString()} acked writes` : "Unavailable"}</td><td>${sus ? `${sus.max_compactions_observed} compactions · ${sus.max_snapshot_installs_observed} InstallSnapshots` : "Unavailable"}</td><td><code>${sus ? `missing=${sus.missing_or_mismatched_keys}` : "Unavailable"}</code></td></tr>
+            <tr><td>SEC EDGAR Submissions</td><td>${sec ? `${sec.records_ingested.toLocaleString()} filings` : "Unavailable"}</td><td>${sec ? `${sec.elapsed_ms.toFixed(2)} ms` : "Unavailable"}</td><td><code>${sec ? `match=${escapeHtml(sec.oracle_match)}` : "Unavailable"}</code></td></tr>
+            <tr><td>Twitter Trace (cluster001 — 1M ops)</td><td>${twitter1m ? `${twitter1m.ops_replayed.toLocaleString()} ops` : "Unavailable"}</td><td>${twitter1m ? `${Math.round(twitter1m.ops_per_sec).toLocaleString()} ops/s (${twitter1m.elapsed_sec.toFixed(3)}s)` : "Unavailable"}</td><td><code>${twitter1m ? `match=${escapeHtml(twitter1m.oracle_match)}` : "Unavailable"}</code></td></tr>
+            <tr><td>Live Cluster-A -&gt; Offline DR -&gt; Cluster-B</td><td>${dr_live_demo ? `${escapeHtml(dr_live_demo.sec_records_imported)} filings` : "Unavailable"}</td><td>${dr_live_demo ? `${escapeHtml(dr_live_demo.failover_reelection_ms)} ms failover` : "Unavailable"}</td><td><code>${dr_live_demo ? `digest=${escapeHtml(dr_live_demo.cluster_a_export_digest)}` : "Unavailable"}</code></td></tr>
+            <tr><td>Sustained Multi-Failover &amp; Compaction</td><td>${sus ? `${sus.acknowledged_writes.toLocaleString()} acked writes` : "Unavailable"}</td><td>${sus ? `${escapeHtml(sus.max_compactions_observed)} compactions · ${escapeHtml(sus.max_snapshot_installs_observed)} InstallSnapshots` : "Unavailable"}</td><td><code>${sus ? `missing=${escapeHtml(sus.missing_or_mismatched_keys)}` : "Unavailable"}</code></td></tr>
           </tbody>
         </table>
       `;
@@ -524,7 +524,7 @@
   document.getElementById("openReleaseBtn")?.addEventListener("click", () => {
     showModal(
       "QuorumDB v0.3.0 Release Verification",
-      `<pre>${liveData?.sustained_reliability ? `Campaign Manifest: artifacts/manifests/campaign_manifest_v030.json\nSustained I06 Writes: ${liveData.sustained_reliability.acknowledged_writes} acked, 0 missing\nVerify Release Checksum: sha256sum -c artifacts/quorumdb-v0.3.0-rc1-linux-x86_64.tar.gz.sha256` : "Release metadata unavailable in static preview; run python3 scripts/serve_ui.py."}</pre>`
+      `<pre>${liveData?.sustained_reliability ? `Campaign Manifest: artifacts/manifests/campaign_manifest_v030.json\nSustained I06 Writes: ${escapeHtml(liveData.sustained_reliability.acknowledged_writes)} acked, 0 missing\nVerify Release Checksum: sha256sum -c artifacts/quorumdb-v0.3.0-developer-edition-linux-x86_64.tar.gz.sha256` : "Release metadata unavailable in static preview; run python3 scripts/serve_ui.py or python3 scripts/dev_edition.py."}</pre>`
     );
   });
 
@@ -550,6 +550,11 @@
     const headers = tok ? { Authorization: `Bearer ${tok}` } : {};
     try {
       const res = await fetch("/api/live/cluster", { headers, cache: "no-store" });
+      if (res.status === 404) {
+        liveBadge.textContent = "USE STUDIO (/studio/)";
+        liveBody.innerHTML = `<p style="margin:0;color:var(--ink-muted);">You are viewing the public portal hosted by <code>quorum-gateway</code>. Open <a href="/studio/">QuorumDB Studio</a> for live authenticated mTLS cluster control and SSE telemetry, or run <code>python3 scripts/serve_ui.py</code> for Chapter 05B legacy mode.</p>`;
+        return;
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (!data.available) {
@@ -622,4 +627,49 @@
       if (out) out.textContent = `Request failed: ${err.message}`;
     }
   });
+
+  // Searchable Docs Portal filter & Engineering Evidence Center (/v1/evidence)
+  const docsInput = document.getElementById("docsSearchInput");
+  docsInput?.addEventListener("input", () => {
+    const q = docsInput.value.trim().toLowerCase();
+    document.querySelectorAll("#docsSearchGrid .doc-card").forEach((card) => {
+      const hay = `${card.textContent || ""} ${card.dataset.keywords || ""}`.toLowerCase();
+      card.style.display = !q || hay.includes(q) ? "" : "none";
+    });
+  });
+
+  (async function loadEvidenceCenter() {
+    const badge = document.getElementById("evidenceStatusBadge");
+    const pre = document.getElementById("evidenceJsonPreview");
+    if (!badge || !pre) return;
+    try {
+      const res = await fetch("/v1/evidence", { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      if (!json.available) {
+        badge.textContent = "UNAVAILABLE (no artifacts loaded)";
+        pre.textContent = "Gateway reachable, but no verified artifacts directory configured or readable.";
+        return;
+      }
+      badge.textContent = "VERIFIED ARTIFACTS LOADED";
+      pre.textContent = JSON.stringify(
+        {
+          manifest: json.data?.campaign_manifest?.environment || null,
+          sustained_1h: json.data?.sustained_1h_reliability
+            ? {
+                passed: json.data.sustained_1h_reliability.passed,
+                elapsed_sec: json.data.sustained_1h_reliability.elapsed_sec,
+                ledger_commits: json.data.sustained_1h_reliability.workload_summary?.ledger_commits,
+                fault_rounds: json.data.sustained_1h_reliability.fault_recovery?.rounds_executed,
+              }
+            : "pending_or_unavailable",
+        },
+        null,
+        2,
+      );
+    } catch {
+      badge.textContent = "UNAVAILABLE (static mode)";
+      pre.textContent = "Serve via quorum-gateway (--web-dir web --artifacts-dir artifacts) to inspect verified artifact JSON.";
+    }
+  })();
 })();

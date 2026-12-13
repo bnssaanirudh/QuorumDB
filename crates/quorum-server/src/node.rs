@@ -1037,6 +1037,17 @@ fn send_raft_rpc(
     cached: &mut Option<NodeStream>,
     msg: &WireRequest,
 ) {
+    let rw_timeout = if matches!(
+        msg,
+        WireRequest::Raft {
+            rpc: RaftRpc::InstallSnapshot { done: true, .. },
+            ..
+        }
+    ) {
+        Duration::from_millis(4000)
+    } else {
+        Duration::from_millis(1000)
+    };
     for attempt in 0..2 {
         let mut stream = if let Some(s) = cached.take() {
             s
@@ -1048,21 +1059,17 @@ fn send_raft_rpc(
                 return;
             };
             let _ = raw.set_nodelay(true);
-            let _ = raw.set_read_timeout(Some(Duration::from_millis(1000)));
-            let _ = raw.set_write_timeout(Some(Duration::from_millis(1000)));
-            let wrapped = match tls {
+            let _ = raw.set_read_timeout(Some(rw_timeout));
+            let _ = raw.set_write_timeout(Some(rw_timeout));
+            match tls {
                 Some(mat) => match NodeStream::connect_peer_tls(raw, to_node, mat) {
                     Ok(s) => s,
                     Err(_) => return,
                 },
                 None => NodeStream::Plain(raw),
-            };
-            wrapped.set_timeouts(
-                Some(Duration::from_millis(1000)),
-                Some(Duration::from_millis(1000)),
-            );
-            wrapped
+            }
         };
+        stream.set_timeouts(Some(rw_timeout), Some(rw_timeout));
         if write_frame(&mut stream, msg).is_ok()
             && read_frame::<_, WireResponse>(&mut stream).is_ok()
         {
@@ -1371,6 +1378,69 @@ fn handle_tcp_client(
                 peer_leaf.as_ref(),
             ),
 
+            WireRequest::Scan {
+                protocol_version,
+                namespace,
+                prefix,
+                start_after,
+                limit,
+                auth_token,
+            } => handle_linearizable_scan(
+                &shared,
+                &peer_pool,
+                protocol_version,
+                namespace,
+                prefix,
+                start_after,
+                limit,
+                auth_token,
+                peer_leaf.as_ref(),
+            ),
+
+            WireRequest::WhoAmI {
+                protocol_version,
+                auth_token,
+            } => {
+                let (lock, _) = &*shared;
+                let g = lock.lock().expect("node lock");
+                if protocol_version != WIRE_PROTOCOL_VERSION {
+                    WireResponse::WhoAmI {
+                        ok: false,
+                        role: None,
+                        cluster_id: None,
+                        error: Some("unsupported protocol version".to_string()),
+                    }
+                } else {
+                    match g.rbac.inspect_role(&auth_token) {
+                        Ok(role) => WireResponse::WhoAmI {
+                            ok: true,
+                            role: Some(role.to_string()),
+                            cluster_id: Some(g.cfg.cluster_id.clone()),
+                            error: None,
+                        },
+                        Err(e) => WireResponse::WhoAmI {
+                            ok: false,
+                            role: None,
+                            cluster_id: None,
+                            error: Some(e),
+                        },
+                    }
+                }
+            }
+
+            WireRequest::ListNamespaces {
+                protocol_version,
+                max_scan,
+                auth_token,
+            } => handle_list_namespaces(
+                &shared,
+                &peer_pool,
+                protocol_version,
+                max_scan,
+                auth_token,
+                peer_leaf.as_ref(),
+            ),
+
             WireRequest::BatchCommit {
                 protocol_version,
                 namespace,
@@ -1651,6 +1721,94 @@ fn handle_linearizable_get(
             ok: false,
             value: None,
             leader_hint,
+            error: Some(err),
+        },
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_linearizable_scan(
+    shared: &Arc<(Mutex<NodeShared>, Condvar)>,
+    peer_pool: &PeerPool,
+    protocol_version: u16,
+    namespace: String,
+    prefix: Vec<u8>,
+    start_after: Option<Vec<u8>>,
+    limit: usize,
+    auth_token: Option<String>,
+    peer_leaf: Option<&rustls::pki_types::CertificateDer<'_>>,
+) -> WireResponse {
+    match with_read_barrier(
+        shared,
+        peer_pool,
+        protocol_version,
+        AuthOperation::Read,
+        auth_token,
+        peer_leaf,
+        |g| {
+            let (rows, mut has_more) = g
+                .txn
+                .scan_prefix_paginated(&namespace, &prefix, start_after.as_deref(), limit)
+                .map_err(|e| e.to_string())?;
+            let mut out = Vec::with_capacity(rows.len());
+            let mut total_bytes = 0usize;
+            const MAX_SCAN_RESPONSE_BYTES: usize = 3 * 1024 * 1024;
+            for kv in rows {
+                let sz = kv.key.len() + kv.value.len();
+                if !out.is_empty() && total_bytes.saturating_add(sz) > MAX_SCAN_RESPONSE_BYTES {
+                    has_more = true;
+                    break;
+                }
+                total_bytes = total_bytes.saturating_add(sz);
+                out.push((kv.key, kv.value));
+            }
+            Ok((out, has_more))
+        },
+    ) {
+        Ok(((entries, has_more), leader_hint)) => WireResponse::Scan {
+            ok: true,
+            entries,
+            has_more,
+            leader_hint,
+            error: None,
+        },
+        Err((leader_hint, err)) => WireResponse::Scan {
+            ok: false,
+            entries: Vec::new(),
+            has_more: false,
+            leader_hint,
+            error: Some(err),
+        },
+    }
+}
+
+fn handle_list_namespaces(
+    shared: &Arc<(Mutex<NodeShared>, Condvar)>,
+    peer_pool: &PeerPool,
+    protocol_version: u16,
+    max_scan: usize,
+    auth_token: Option<String>,
+    peer_leaf: Option<&rustls::pki_types::CertificateDer<'_>>,
+) -> WireResponse {
+    match with_read_barrier(
+        shared,
+        peer_pool,
+        protocol_version,
+        AuthOperation::Read,
+        auth_token,
+        peer_leaf,
+        |g| g.txn.list_namespaces(max_scan).map_err(|e| e.to_string()),
+    ) {
+        Ok(((namespaces, truncated), _)) => WireResponse::Namespaces {
+            ok: true,
+            namespaces,
+            truncated,
+            error: None,
+        },
+        Err((_, err)) => WireResponse::Namespaces {
+            ok: false,
+            namespaces: Vec::new(),
+            truncated: false,
             error: Some(err),
         },
     }

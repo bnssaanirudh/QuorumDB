@@ -48,4 +48,7 @@ Concise architectural explanations anchored to actual code paths for engineering
     Matching `sync=true` durability, separating oracle verification from timed DB loops, aligning election timeouts (`300ms`) and persistent HTTP/TCP connections (`c=1..32`), and disclosing remaining wire protocol/compression differences prevents misleading "microbenchmark hype."
 
 16. **Which design trade-offs remain unresolved (`docs/limitations.md`):**
-    No dynamic joint-consensus reconfiguration, no cross-batch MVCC SQL transactions, uncompressed SSTables vs RocksDB, single-host WSL2 evaluation environment, and HTTP `/metrics` lacking native TLS termination inside `quorum-server`.
+    No dynamic joint-consensus reconfiguration, no cross-batch MVCC SQL transactions, uncompressed SSTables vs RocksDB, single-host WSL2 evaluation environment, and HTTP `/metrics`/Gateway listeners relying on reverse-proxy TLS outside localhost (upstream gateway->cluster connections already enforce Rustls mTLS).
+
+17. **How QuorumDB Studio, Axum Gateway & Client SDKs avoid web security pitfalls (`crates/quorum-gateway/src/http.rs`, `crates/quorum-client/src/diagnostics.rs`, `studio-src/`):**
+    Browsers cannot store secrets safely in `localStorage`/`sessionStorage` without XSS token-theft exposure. `quorum-gateway` exchanges credentials via `POST /v1/auth/session` (validated live via `WireRequest::WhoAmI`), sets an `HttpOnly; SameSite=Strict` opaque session cookie with server-side 256-bit CSRF token validation on mutations, enforces SSRF IP validation on connection diagnostics (blocking cloud metadata `169.254.0.0/16` and non-loopback arbitrary hosts), and streams live cluster telemetry via SSE `/v1/events/stream`.

@@ -1,0 +1,12 @@
+target/
+artifacts/
+data/
+.git/
+.venv/
+__pycache__/
+**/node_modules/
+studio-src/dist/
+sdk/typescript/dist/
+infra/certs/
+infra/.env
+infra/certs-*

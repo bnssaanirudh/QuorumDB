@@ -15,7 +15,6 @@ clap.workspace = true
 crc32c.workspace = true
 quorum-core = { path = "../quorum-core" }
 rustls.workspace = true
-rustls-pemfile.workspace = true
 rustls-pki-types.workspace = true
 rustls-webpki.workspace = true
 serde.workspace = true

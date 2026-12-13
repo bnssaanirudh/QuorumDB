@@ -1,13 +1,12 @@
 //! Transport security (Rustls TLS/mTLS + node-ID certificate binding) and role-based authorization (Track G).
 
-use std::fs::File;
-use std::io::BufReader;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use quorum_core::raft::NodeId;
+use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::WebPkiClientVerifier;
 use rustls::{
@@ -147,6 +146,51 @@ impl RbacConfig {
             return Err("forbidden: insufficient role permissions".to_string());
         }
         Ok(())
+    }
+
+    /// Inspect verified RBAC role name without mutating state.
+    pub fn inspect_role(&self, token: &Option<String>) -> Result<&'static str, String> {
+        if !self.is_auth_enabled() {
+            return Ok("OpenAccess");
+        }
+        let provided = token.as_deref().ok_or_else(|| "unauthorized".to_string())?;
+        if !self.has_granular_roles() {
+            if let Some(ref legacy) = self.legacy_shared_token {
+                return if ct_eq(provided.as_bytes(), legacy.as_bytes()) {
+                    Ok("LegacyFull")
+                } else {
+                    Err("unauthorized".to_string())
+                };
+            }
+        }
+        let matches_list = |list: &[String]| {
+            list.iter()
+                .any(|expected| ct_eq(provided.as_bytes(), expected.as_bytes()))
+        };
+        if matches_list(&self.admin_tokens) {
+            return Ok("Admin");
+        }
+        if matches_list(&self.read_write_tokens) {
+            return Ok("ReadWrite");
+        }
+        if matches_list(&self.read_only_tokens) {
+            return Ok("ReadOnly");
+        }
+        if self
+            .peer_token
+            .as_deref()
+            .is_some_and(|pt| ct_eq(provided.as_bytes(), pt.as_bytes()))
+        {
+            return Ok("PeerRaft");
+        }
+        if self
+            .legacy_shared_token
+            .as_deref()
+            .is_some_and(|lt| ct_eq(provided.as_bytes(), lt.as_bytes()))
+        {
+            return Ok("LegacyFull");
+        }
+        Err("unauthorized".to_string())
     }
 }
 
@@ -357,19 +401,15 @@ impl std::io::Write for NodeStream {
 }
 
 pub fn load_certs(path: &Path) -> Result<Vec<CertificateDer<'static>>, String> {
-    let f = File::open(path).map_err(|e| format!("open cert '{}': {e}", path.display()))?;
-    let mut rd = BufReader::new(f);
-    rustls_pemfile::certs(&mut rd)
+    CertificateDer::pem_file_iter(path)
+        .map_err(|e| format!("open cert '{}': {e}", path.display()))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("parse PEM certs '{}': {e}", path.display()))
 }
 
 pub fn load_private_key(path: &Path) -> Result<PrivateKeyDer<'static>, String> {
-    let f = File::open(path).map_err(|e| format!("open key '{}': {e}", path.display()))?;
-    let mut rd = BufReader::new(f);
-    rustls_pemfile::private_key(&mut rd)
-        .map_err(|e| format!("parse private key '{}': {e}", path.display()))?
-        .ok_or_else(|| format!("no private key found in '{}'", path.display()))
+    PrivateKeyDer::from_pem_file(path)
+        .map_err(|e| format!("parse private key '{}': {e}", path.display()))
 }
 
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {

@@ -1,0 +1,175 @@
+{
+  "schema": "quorumdb.v030.sustained_reliability",
+  "start_ts": "2026-12-13T12:47:40.890538+00:00",
+  "end_ts": "2026-12-13T12:49:11.681249+00:00",
+  "elapsed_sec": 90.79,
+  "target_duration_sec": 90,
+  "environment": {
+    "git_head_sha": "bf916329091193332583cb46829e72994e3d7e13",
+    "git_dirty": true,
+    "os": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+    "cpu": "13th Gen Intel(R) Core(TM) i5-1335U",
+    "cpu_cores": 12,
+    "mem_total": "7949516 kB",
+    "python": "3.14.4"
+  },
+  "passed": true,
+  "configuration": {
+    "nodes": 3,
+    "tls_mtls": true,
+    "rbac": true,
+    "max_segment_bytes": 32768,
+    "raft_compact_entries": 400,
+    "raft_compact_bytes": 131072,
+    "fault_interval_sec": 20
+  },
+  "workload_summary": {
+    "ledger_commits": 6478,
+    "ledger_duplicate_committed": 0,
+    "ledger_ambiguous_resolved": 0,
+    "ledger_explicit_failures": 0,
+    "rest_puts": 1155,
+    "rest_gets": 1155,
+    "rest_deletes": 152,
+    "rest_scans": 130,
+    "wing_gong_windows_checked": 4,
+    "wing_gong_failures": 0,
+    "ledger_latency_ms": {
+      "p50": 1.97,
+      "p95": 3.66,
+      "p99": 4.49,
+      "samples_retained": 6478
+    },
+    "rest_latency_ms": {
+      "p50": 18.28,
+      "p95": 21.12,
+      "p99": 23.04,
+      "samples_retained": 1307
+    }
+  },
+  "oracle_verification": {
+    "ledger_pairs_checked": 50,
+    "conservation_failures": 0,
+    "ledger_oracle_mismatches": 0,
+    "rest_keys_checked": 100,
+    "rest_oracle_mismatches": 0,
+    "inline_linearizability_mismatches": 0,
+    "wing_gong_violations": 0,
+    "snapshot_export_http_status": 200,
+    "snapshot_export_manifest": {
+      "cluster_id": "quorumdb-1h-reliability",
+      "crc32c_digest": "e258b83a:8059",
+      "entry_count": 8059,
+      "leader_node_id": 1,
+      "raft_term": 7,
+      "read_index": 7872,
+      "sha256_digest": "48ca432609c4c515758289ce2e0aef77f1bf6cd5da56501a36aeae8d01dbd2e8"
+    }
+  },
+  "fault_recovery": {
+    "rounds_executed": 3,
+    "all_recovered": true,
+    "events": [
+      {
+        "round": 1,
+        "elapsed_sec": 20.4,
+        "kind": "leader_sigkill",
+        "target_node": 1,
+        "new_leader": 2,
+        "failover_sec": 0.553,
+        "caught_up": true,
+        "catchup_sec": 0.729
+      },
+      {
+        "round": 2,
+        "elapsed_sec": 40.8,
+        "kind": "follower_sigterm",
+        "target_node": 1,
+        "new_leader": 2,
+        "failover_sec": 0.03,
+        "caught_up": true,
+        "catchup_sec": 0.359
+      },
+      {
+        "round": 3,
+        "elapsed_sec": 60.2,
+        "kind": "leader_sigkill",
+        "target_node": 2,
+        "new_leader": 1,
+        "failover_sec": 0.303,
+        "caught_up": true,
+        "catchup_sec": 0.741
+      }
+    ]
+  },
+  "resource_bounds": {
+    "peak_node_rss_kb": {
+      "1": 10252,
+      "2": 10596,
+      "3": 7552
+    },
+    "max_observed_retained_raft_log_bytes": 69144.0,
+    "total_compactions_across_cluster": 34,
+    "total_snapshot_installs_across_cluster": 2,
+    "final_node_disk_bytes": {
+      "1": 3821309,
+      "2": 3805962,
+      "3": 3882792
+    },
+    "final_metrics": {
+      "1": {
+        "quorum_node_is_leader": 1.0,
+        "quorum_raft_term": 7.0,
+        "quorum_commit_index": 7872.0,
+        "quorum_last_applied": 7872.0,
+        "quorum_raft_first_index": 7764.0,
+        "quorum_raft_segments": 1.0,
+        "quorum_raft_log_bytes": 18944.0,
+        "quorum_snapshot_last_index": 7788.0,
+        "quorum_compactions_total": 9.0,
+        "quorum_compaction_last_ms": 15.0,
+        "quorum_compaction_last_snapshot_bytes": 1235623.0,
+        "quorum_snapshots_installed_total": 1.0,
+        "quorum_install_snapshot_last_ms": 16.0,
+        "quorum_wal_bytes": 0.0,
+        "quorum_sstable_count": 11.0
+      },
+      "2": {
+        "quorum_node_is_leader": 0.0,
+        "quorum_raft_term": 7.0,
+        "quorum_commit_index": 7872.0,
+        "quorum_last_applied": 7872.0,
+        "quorum_raft_first_index": 7766.0,
+        "quorum_raft_segments": 1.0,
+        "quorum_raft_log_bytes": 18592.0,
+        "quorum_snapshot_last_index": 7792.0,
+        "quorum_compactions_total": 5.0,
+        "quorum_compaction_last_ms": 8.0,
+        "quorum_compaction_last_snapshot_bytes": 1236293.0,
+        "quorum_snapshots_installed_total": 1.0,
+        "quorum_install_snapshot_last_ms": 21.0,
+        "quorum_wal_bytes": 25058.0,
+        "quorum_sstable_count": 6.0
+      },
+      "3": {
+        "quorum_node_is_leader": 0.0,
+        "quorum_raft_term": 7.0,
+        "quorum_commit_index": 7872.0,
+        "quorum_last_applied": 7872.0,
+        "quorum_raft_first_index": 7758.0,
+        "quorum_raft_segments": 1.0,
+        "quorum_raft_log_bytes": 19985.0,
+        "quorum_snapshot_last_index": 7757.0,
+        "quorum_compactions_total": 20.0,
+        "quorum_compaction_last_ms": 9.0,
+        "quorum_compaction_last_snapshot_bytes": 1230714.0,
+        "quorum_snapshots_installed_total": 0.0,
+        "quorum_install_snapshot_last_ms": 0.0,
+        "quorum_wal_bytes": 36024.0,
+        "quorum_sstable_count": 20.0
+      }
+    },
+    "telemetry_sample_count": 9
+  },
+  "error_samples": []
+}
