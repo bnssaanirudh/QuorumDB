@@ -145,8 +145,11 @@ export interface DiagnoseResponse {
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
-  if (typeof Buffer !== "undefined") {
-    return Buffer.from(bytes).toString("base64");
+  const g = globalThis as {
+    Buffer?: { from(input: Uint8Array): { toString(encoding: string): string } };
+  };
+  if (g.Buffer) {
+    return g.Buffer.from(bytes).toString("base64");
   }
   let bin = "";
   for (let i = 0; i < bytes.length; i++) {

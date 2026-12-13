@@ -130,16 +130,20 @@ def main() -> int:
 
     if args.env_out is not None:
         args.env_out.parent.mkdir(parents=True, exist_ok=True)
+        adm_tok = f"adm-{secrets.token_hex(24)}"
         env_text = (
             "QUORUM_REQUIRE_CLIENT_MTLS=true\n"
             f"QUORUM_RO_TOKENS=ro-{secrets.token_hex(24)}\n"
             f"QUORUM_RW_TOKENS=rw-{secrets.token_hex(24)}\n"
-            f"QUORUM_ADMIN_TOKENS=adm-{secrets.token_hex(24)}\n"
+            f"QUORUM_ADMIN_TOKENS={adm_tok}\n"
             f"QUORUM_PEER_TOKEN=peer-{secrets.token_hex(24)}\n"
             "RUST_LOG=quorum_server=info\n"
         )
         args.env_out.write_text(env_text, encoding="utf-8")
         args.env_out.chmod(0o600)
+        prom_tok_file = args.out_dir / "quorum_metrics_token"
+        prom_tok_file.write_text(adm_tok, encoding="utf-8")
+        prom_tok_file.chmod(0o644)
 
     print(f"Generated dev CA + {args.nodes} node mTLS certs + client cert in {args.out_dir}")
     if args.env_out is not None:

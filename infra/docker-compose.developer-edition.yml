@@ -66,6 +66,7 @@ services:
       - "--storage.tsdb.retention.time=24h"
     volumes:
       - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./certs/quorum_metrics_token:/etc/prometheus/quorum_metrics_token:ro
     ports:
       - "127.0.0.1:9090:9090"
     depends_on:

@@ -26,7 +26,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 quorumdb \
     && useradd --uid 10001 --gid 10001 --create-home --home-dir /var/lib/quorumdb --shell /usr/sbin/nologin quorumdb \
-    && mkdir -p /var/lib/quorumdb /etc/quorumdb/certs /opt/quorumdb/studio /opt/quorumdb/web \
+    && mkdir -p /var/lib/quorumdb/node1 /var/lib/quorumdb/node2 /var/lib/quorumdb/node3 /var/lib/quorumdb/node4 /var/lib/quorumdb/node5 /etc/quorumdb/certs /opt/quorumdb/studio /opt/quorumdb/web \
     && chown -R 10001:10001 /var/lib/quorumdb /etc/quorumdb /opt/quorumdb
 
 WORKDIR /var/lib/quorumdb
