@@ -1,0 +1,32 @@
+{
+  "actual_digest": "b31b4aa04055a6f5:7b0f0b51:17653",
+  "caveat": "Values for put operations use deterministic synthetic pattern bytes matching trace value_size; TTLs ignored.",
+  "deletes": 0,
+  "disk_bytes": 17327902,
+  "elapsed_sec": 0.209587014,
+  "expected_digest": "b31b4aa04055a6f5:7b0f0b51:17653",
+  "gate": "M4",
+  "get_hits": 2732,
+  "gets": 61874,
+  "ops_per_sec": 381703.03814720124,
+  "ops_replayed": 80000,
+  "oracle_live_keys": 17653,
+  "oracle_match": true,
+  "p50_us": 0,
+  "p95_us": 2,
+  "p99_us": 18,
+  "puts": 18126,
+  "stats": {
+    "checkpoint_sequence": 18126,
+    "last_sequence": 18126,
+    "memtable_bytes": 0,
+    "memtable_entries": 0,
+    "poisoned": false,
+    "sstable_bytes": 17327712,
+    "sstable_count": 1,
+    "wal_bytes": 0,
+    "wal_generation": 2
+  },
+  "task": "twitter_cache_trace_replay",
+  "verify_ok": true
+}

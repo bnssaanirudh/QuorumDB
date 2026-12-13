@@ -1,0 +1,90 @@
+{
+  "title": "QuorumDB v0.3.0 Distributed Reliability & Storage",
+  "uid": "quorumdb-v030-cluster",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "timezone": "utc",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Active Leader Nodes",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "targets": [
+        { "expr": "sum(quorum_node_is_leader)", "legendFormat": "leaders" }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Max Raft Term",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "targets": [
+        { "expr": "max(quorum_raft_term)", "legendFormat": "term" }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Consensus Progress (Commit vs Applied)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "targets": [
+        { "expr": "quorum_commit_index", "legendFormat": "commit_index {{instance}}" },
+        { "expr": "quorum_last_applied", "legendFormat": "last_applied {{instance}}" },
+        { "expr": "quorum_raft_first_index", "legendFormat": "first_retained {{instance}}" }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Replication Lag (Commit - Applied)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "targets": [
+        { "expr": "quorum_commit_index - quorum_last_applied", "legendFormat": "apply_lag {{instance}}" }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Retained Raft Log & WAL Bytes",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
+      "targets": [
+        { "expr": "quorum_raft_log_bytes", "legendFormat": "raft_log_bytes {{instance}}" },
+        { "expr": "quorum_wal_bytes", "legendFormat": "wal_bytes {{instance}}" }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Snapshot & Compaction Activity",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
+      "targets": [
+        { "expr": "quorum_compactions_total", "legendFormat": "compactions {{instance}}" },
+        { "expr": "quorum_snapshots_installed_total", "legendFormat": "installs {{instance}}" },
+        { "expr": "quorum_snapshot_last_index", "legendFormat": "snapshot_idx {{instance}}" }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Storage SSTable Count & Raft Segments",
+      "gridPos": { "h": 6, "w": 12, "x": 0, "y": 20 },
+      "targets": [
+        { "expr": "quorum_sstable_count", "legendFormat": "sstables {{instance}}" },
+        { "expr": "quorum_raft_segments", "legendFormat": "raft_segments {{instance}}" }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Snapshot Duration & Size",
+      "gridPos": { "h": 6, "w": 12, "x": 12, "y": 20 },
+      "targets": [
+        { "expr": "quorum_compaction_last_ms", "legendFormat": "compact_ms {{instance}}" },
+        { "expr": "quorum_install_snapshot_last_ms", "legendFormat": "install_ms {{instance}}" },
+        { "expr": "quorum_compaction_last_snapshot_bytes", "legendFormat": "snap_bytes {{instance}}" }
+      ]
+    }
+  ]
+}

@@ -17,6 +17,7 @@ pub mod lock;
 pub mod manifest;
 pub mod memtable;
 pub mod raft;
+pub mod raft_storage;
 pub mod sstable;
 pub mod txn;
 pub mod types;

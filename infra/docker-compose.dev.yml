@@ -1,0 +1,24 @@
+# Development-only plaintext profile override (NOT for untrusted networks).
+# Still requires explicit ephemeral bearer tokens supplied via env file / environment.
+# Usage:
+#   docker compose --env-file infra/.env -f infra/docker-compose.yml -f infra/docker-compose.dev.yml up -d
+
+services:
+  node1:
+    environment:
+      QUORUM_TLS_CA: ""
+      QUORUM_TLS_CERT: ""
+      QUORUM_TLS_KEY: ""
+      QUORUM_REQUIRE_CLIENT_MTLS: "false"
+  node2:
+    environment:
+      QUORUM_TLS_CA: ""
+      QUORUM_TLS_CERT: ""
+      QUORUM_TLS_KEY: ""
+      QUORUM_REQUIRE_CLIENT_MTLS: "false"
+  node3:
+    environment:
+      QUORUM_TLS_CA: ""
+      QUORUM_TLS_CERT: ""
+      QUORUM_TLS_KEY: ""
+      QUORUM_REQUIRE_CLIENT_MTLS: "false"

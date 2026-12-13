@@ -1,0 +1,35 @@
+{
+  "schema": "quorumdb.v030.deployment_evidence",
+  "meta": {
+    "base_git_commit": "bf2462cf6e4099cd601520dc89654704571ad04d",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "os": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+    "cpu_cores": 12
+  },
+  "compose_static_validation_executed_on_host": "docker compose config --quiet (exit 0 for both secure and dev profiles)",
+  "live_docker_daemon_runtime": "BLOCKED locally: Docker Desktop Engine npipe unavailable on audit host; verified in .github/workflows/ci.yml",
+  "steps": [
+    {
+      "step": "live_control_plane_e2e",
+      "command": "python3 scripts/test_live_control_plane.py",
+      "start_ts": "2026-12-13T10:46:13.426022+00:00",
+      "end_ts": "2026-12-13T10:46:14.259296+00:00",
+      "duration_sec": 0.833,
+      "exit_code": 0,
+      "tests_passed": 0,
+      "tests_failed": 0,
+      "output_tail": "{\n  \"live_control_plane_verified\": true,\n  \"initial_leader\": 1,\n  \"initial_term\": 1,\n  \"failover_leader\": 2,\n  \"failover_term\": 2,\n  \"prometheus_exposition_ok\": true\n}\n"
+    },
+    {
+      "step": "gen_dev_certs_smoke",
+      "command": "bash -lc python3 scripts/gen_dev_certs.py --out-dir /tmp/v030-cert-smoke --env-out /tmp/v030-env-smoke --nodes 5 && rm -rf /tmp/v030-cert-smoke /tmp/v030-env-smoke",
+      "start_ts": "2026-12-13T10:46:14.259385+00:00",
+      "end_ts": "2026-12-13T10:46:14.413529+00:00",
+      "duration_sec": 0.154,
+      "exit_code": 0,
+      "tests_passed": 0,
+      "tests_failed": 0,
+      "output_tail": "Generated dev CA + 5 node mTLS certs + client cert in /tmp/v030-cert-smoke\nGenerated ephemeral RBAC tokens in /tmp/v030-env-smoke (excluded from Git)\n"
+    }
+  ]
+}

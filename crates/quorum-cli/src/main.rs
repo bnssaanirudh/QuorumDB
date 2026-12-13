@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use quorum_core::raft_storage::disaster_recovery::bootstrap_node_from_qsnap;
 use quorum_core::{Engine, EngineError, EngineOptions};
 use tracing_subscriber::EnvFilter;
 
@@ -65,6 +66,15 @@ enum Command {
     Verify,
     /// Display engine statistics.
     Stats,
+    /// Controlled offline disaster recovery: bootstrap an empty node dir from a verified QSNP snapshot.
+    RestoreCluster {
+        /// Path to verified QSNP snapshot file.
+        #[arg(long)]
+        snapshot: PathBuf,
+        /// Target cluster identifier matching snapshot metadata.
+        #[arg(long)]
+        cluster_id: String,
+    },
 }
 
 fn decode_arg(raw: &str, enc: DataEncoding) -> Result<Vec<u8>, EngineError> {
@@ -193,6 +203,39 @@ fn decode_base64(s: &str) -> Result<Vec<u8>, EngineError> {
 }
 
 fn run(cli: Cli) -> Result<(), EngineError> {
+    if let Command::RestoreCluster {
+        snapshot,
+        cluster_id,
+    } = cli.command
+    {
+        let rep = bootstrap_node_from_qsnap(&cli.db, &snapshot, &cluster_id)?;
+        if cli.json {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "ok": true,
+                    "data_dir": rep.data_dir,
+                    "cluster_id": rep.cluster_id,
+                    "snapshot_id": rep.snapshot_id,
+                    "last_included_index": rep.last_included_index,
+                    "last_included_term": rep.last_included_term,
+                    "entry_count": rep.entry_count,
+                    "sha256_digest": rep.sha256_digest,
+                })
+            );
+        } else {
+            println!(
+                "Restored node dir {} (cluster={}, snap={}, index={}, entries={})",
+                rep.data_dir,
+                rep.cluster_id,
+                rep.snapshot_id,
+                rep.last_included_index,
+                rep.entry_count
+            );
+        }
+        return Ok(());
+    }
+
     let enc = cli.encoding;
     if matches!(cli.command, Command::Init)
         && (cli.db.join("MANIFEST").exists() || cli.db.join("wal-00000001.log").exists())
@@ -316,6 +359,7 @@ fn run(cli: Cli) -> Result<(), EngineError> {
                 serde_json::to_string_pretty(&stats).unwrap_or_default()
             );
         }
+        Command::RestoreCluster { .. } => unreachable!("handled prior to Engine::open"),
     }
     Ok(())
 }

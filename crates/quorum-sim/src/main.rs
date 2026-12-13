@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use quorum_sim::explorer::{run_exploration, ExplorationOutcome, Strategy};
-use quorum_sim::sim::MutantKind;
+use quorum_sim::sim::{verify_figure8_commit_from_prev_term_scenario, MutantKind};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -97,12 +97,22 @@ fn main() -> ExitCode {
                 }));
             }
 
+            let fig8_unmutated = verify_figure8_commit_from_prev_term_scenario(MutantKind::None);
+            let fig8_mutant = verify_figure8_commit_from_prev_term_scenario(
+                MutantKind::CommitFromPreviousTermDirectly,
+            );
+
             let out_json = serde_json::json!({
                 "gate": "Q4/Q5",
                 "seeds_per_mutant": seeds,
                 "budget_events_per_run": budget_events,
                 "caveat": "Seeded mutants are synthetic defect families and do not represent all real distributed storage bugs. Null or mixed superiority results are reported verbatim.",
                 "strategy_summary": summary,
+                "figure8_targeted_check": {
+                    "scenario": "5-node partial suffix Figure 8 counterexample",
+                    "unmutated_violation": fig8_unmutated,
+                    "commit_from_prev_term_mutant_violation": fig8_mutant,
+                },
                 "runs": all_runs,
             });
             if let Some(parent) = report.parent() {

@@ -1,0 +1,33 @@
+{
+  "schema": "quorumdb.v030.campaign_manifest",
+  "generated_at": "2026-12-13T10:25:40.741292+00:00",
+  "environment": {
+    "git_commit": "bf2462cf6e4099cd601520dc89654704571ad04d",
+    "os": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+    "kernel": "6.6.87.2-microsoft-standard-WSL2",
+    "machine": "x86_64",
+    "cpu_model": "13th Gen Intel(R) Core(TM) i5-1335U",
+    "cpu_cores_logical": 12,
+    "mem_total": "7949516 kB",
+    "fs_mount": "/dev/sdd       ext4 1055762868 10184112 991875284   2% /",
+    "rustc_version": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "python_version": "3.14.4",
+    "etcd_version": "etcd Version: 3.7.4",
+    "rocksdb_baseline_version": "9.11.2 (C++17 librocksdb)"
+  },
+  "dataset_checksums": {
+    "sec_records.jsonl": "7abce955d267343ac7924039fc742a4aecb9468050ad50df1e6f1a0e412c7502",
+    "twitter_trace_100k.jsonl": "4f5d53e9caed6beaff3388781017c7bc34607783d2fc23843f6462cc0856b9eb",
+    "twitter_trace_1m.jsonl": "7cb418387bbc4b88fef329075afd0f9ab1ef7a4e418b2de136ed687b1bc5cc7c"
+  },
+  "artifacts_generated": [
+    "artifacts/fault_campaigns/sim_fault_campaign_v030.json",
+    "artifacts/benchmarks/sec_edgar_v030.json",
+    "artifacts/benchmarks/twitter_100k_v030.json",
+    "artifacts/benchmarks/twitter_1m_v030.json",
+    "artifacts/benchmarks/storage_vs_rocksdb_v030.json",
+    "artifacts/benchmarks/replicated_vs_etcd_v030.json",
+    "artifacts/correctness/sustained_reliability_v030.json",
+    "artifacts/snapshots/dr_live_demo_v030.json"
+  ]
+}

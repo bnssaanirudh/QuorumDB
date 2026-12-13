@@ -4,6 +4,10 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    # Weekly scheduled reliability & simulation soak (not run on every PR).
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -12,6 +16,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Tier 1: Fast Pull-Request Verification
   fmt:
     name: Rustfmt
     runs-on: ubuntu-latest
@@ -24,7 +29,7 @@ jobs:
       - run: cargo fmt --all -- --check
 
   clippy:
-    name: Clippy
+    name: Strict Clippy
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,8 +40,32 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-  test:
-    name: Build & Test
+  fast-tests:
+    name: Core Unit, Persistence & Simulator Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p quorum-core --locked
+      - run: cargo test -p quorum-cli --locked
+      - run: cargo test -p quorum-sim --locked
+
+  security-audit:
+    name: Dependency Advisory Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  # Tier 2: Extended Integration, Cluster Security & Docker Verification
+  cluster-and-sdk-integration:
+    name: Full Distributed, TLS/RBAC & Python SDK E2E
+    needs: [fmt, clippy]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -46,12 +75,42 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --all-features --locked
       - run: cargo build --release --workspace --locked
+      - name: Verify dev certificate generator & Python SDK failover/mTLS/RBAC suite
+        run: |
+          python3 scripts/gen_dev_certs.py --out-dir /tmp/ci-certs --env-out /tmp/ci.env --nodes 3
+          rm -rf /tmp/ci-certs /tmp/ci.env
+          python3 scripts/test_python_sdk_cluster.py
+          python3 scripts/test_live_control_plane.py
+          python3 scripts/run_full_v2_demo.py
 
-  security:
-    name: Dependency Security & License Check
+  docker-verify:
+    name: Hardened Docker Image & Compose Validation
+    needs: [fmt, clippy]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: rustsec/audit-check@v2
+      - name: Validate Compose profiles & build multi-stage runtime image
+        run: |
+          docker compose --env-file infra/.env.example -f infra/docker-compose.yml config --quiet
+          docker compose --env-file infra/.env.example -f infra/docker-compose.yml -f infra/docker-compose.dev.yml config --quiet
+          docker build -f infra/Dockerfile -t quorumdb:ci-check .
+          docker run --rm --entrypoint /usr/local/bin/quorum-server quorumdb:ci-check --version
+
+  # Tier 3: Scheduled / Manual Long-Running Fault Campaign
+  scheduled-reliability:
+    name: Scheduled Simulation Campaign & Evidence Artifact
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: [fast-tests]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked --bin quorum-sim
+      - run: ./target/release/quorum-sim campaign --seeds 30 --budget-events 2400 --report artifacts/fault_campaigns/ci_sim_campaign.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quorumdb-scheduled-sim-evidence
+          path: artifacts/fault_campaigns/ci_sim_campaign.json

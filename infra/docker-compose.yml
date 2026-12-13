@@ -1,54 +1,139 @@
+# Hardened 3-node QuorumDB cluster deployment (secure-by-default: mTLS + RBAC).
+# Prerequisites:
+#   python3 scripts/gen_dev_certs.py --out-dir infra/certs --env-out infra/.env
+#   docker compose --env-file infra/.env -f infra/docker-compose.yml up -d --build
+#
+# Explicit development plaintext override profile is provided separately in:
+#   infra/docker-compose.dev.yml
+
+name: quorumdb-secure
+
+x-quorum-common: &quorum-common
+  build:
+    context: ..
+    dockerfile: infra/Dockerfile
+  user: "10001:10001"
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  tmpfs:
+    - /tmp:noexec,nosuid,size=32m
+  restart: unless-stopped
+  deploy:
+    resources:
+      limits:
+        cpus: "1.0"
+        memory: 512M
+  environment:
+    RUST_LOG: ${RUST_LOG:-quorum_server=info}
+    QUORUM_TLS_CA: /etc/quorumdb/certs/ca.crt.pem
+    QUORUM_REQUIRE_CLIENT_MTLS: ${QUORUM_REQUIRE_CLIENT_MTLS:-true}
+    QUORUM_RO_TOKENS: ${QUORUM_RO_TOKENS:?Run scripts/gen_dev_certs.py or set QUORUM_RO_TOKENS}
+    QUORUM_RW_TOKENS: ${QUORUM_RW_TOKENS:?Run scripts/gen_dev_certs.py or set QUORUM_RW_TOKENS}
+    QUORUM_ADMIN_TOKENS: ${QUORUM_ADMIN_TOKENS:?Run scripts/gen_dev_certs.py or set QUORUM_ADMIN_TOKENS}
+    QUORUM_PEER_TOKEN: ${QUORUM_PEER_TOKEN:?Run scripts/gen_dev_certs.py or set QUORUM_PEER_TOKEN}
+  networks:
+    - quorum_cluster
+
 services:
   node1:
-    build:
-      context: ..
-      dockerfile: infra/Dockerfile
+    <<: *quorum-common
+    environment:
+      RUST_LOG: ${RUST_LOG:-quorum_server=info}
+      QUORUM_METRICS_PORT: "9101"
+      QUORUM_TLS_CA: /etc/quorumdb/certs/ca.crt.pem
+      QUORUM_TLS_CERT: /etc/quorumdb/certs/node1.crt.pem
+      QUORUM_TLS_KEY: /etc/quorumdb/certs/node1.key.pem
+      QUORUM_REQUIRE_CLIENT_MTLS: ${QUORUM_REQUIRE_CLIENT_MTLS:-true}
+      QUORUM_RO_TOKENS: ${QUORUM_RO_TOKENS:?Run scripts/gen_dev_certs.py or set QUORUM_RO_TOKENS}
+      QUORUM_RW_TOKENS: ${QUORUM_RW_TOKENS:?Run scripts/gen_dev_certs.py or set QUORUM_RW_TOKENS}
+      QUORUM_ADMIN_TOKENS: ${QUORUM_ADMIN_TOKENS:?Run scripts/gen_dev_certs.py or set QUORUM_ADMIN_TOKENS}
+      QUORUM_PEER_TOKEN: ${QUORUM_PEER_TOKEN:?Run scripts/gen_dev_certs.py or set QUORUM_PEER_TOKEN}
     command:
       - "--node-id=1"
+      - "--cluster-id=quorumdb-compose"
       - "--listen=0.0.0.0:7101"
       - "--metrics-addr=0.0.0.0:9101"
       - "--peer=2=node2:7102"
       - "--peer=3=node3:7103"
       - "--data-dir=/var/lib/quorumdb/node1"
+      - "--election-timeout-ms=220"
     ports:
-      - "7101:7101"
-      - "9101:9101"
+      - "127.0.0.1:7101:7101"
+      - "127.0.0.1:9101:9101"
     volumes:
       - node1_data:/var/lib/quorumdb/node1
+      - ./certs/ca.crt.pem:/etc/quorumdb/certs/ca.crt.pem:ro
+      - ./certs/node1.crt.pem:/etc/quorumdb/certs/node1.crt.pem:ro
+      - ./certs/node1.key.pem:/etc/quorumdb/certs/node1.key.pem:ro
 
   node2:
-    build:
-      context: ..
-      dockerfile: infra/Dockerfile
+    <<: *quorum-common
+    environment:
+      RUST_LOG: ${RUST_LOG:-quorum_server=info}
+      QUORUM_METRICS_PORT: "9102"
+      QUORUM_TLS_CA: /etc/quorumdb/certs/ca.crt.pem
+      QUORUM_TLS_CERT: /etc/quorumdb/certs/node2.crt.pem
+      QUORUM_TLS_KEY: /etc/quorumdb/certs/node2.key.pem
+      QUORUM_REQUIRE_CLIENT_MTLS: ${QUORUM_REQUIRE_CLIENT_MTLS:-true}
+      QUORUM_RO_TOKENS: ${QUORUM_RO_TOKENS:?Run scripts/gen_dev_certs.py or set QUORUM_RO_TOKENS}
+      QUORUM_RW_TOKENS: ${QUORUM_RW_TOKENS:?Run scripts/gen_dev_certs.py or set QUORUM_RW_TOKENS}
+      QUORUM_ADMIN_TOKENS: ${QUORUM_ADMIN_TOKENS:?Run scripts/gen_dev_certs.py or set QUORUM_ADMIN_TOKENS}
+      QUORUM_PEER_TOKEN: ${QUORUM_PEER_TOKEN:?Run scripts/gen_dev_certs.py or set QUORUM_PEER_TOKEN}
     command:
       - "--node-id=2"
+      - "--cluster-id=quorumdb-compose"
       - "--listen=0.0.0.0:7102"
       - "--metrics-addr=0.0.0.0:9102"
       - "--peer=1=node1:7101"
       - "--peer=3=node3:7103"
       - "--data-dir=/var/lib/quorumdb/node2"
+      - "--election-timeout-ms=290"
     ports:
-      - "7102:7102"
-      - "9102:9102"
+      - "127.0.0.1:7102:7102"
+      - "127.0.0.1:9102:9102"
     volumes:
       - node2_data:/var/lib/quorumdb/node2
+      - ./certs/ca.crt.pem:/etc/quorumdb/certs/ca.crt.pem:ro
+      - ./certs/node2.crt.pem:/etc/quorumdb/certs/node2.crt.pem:ro
+      - ./certs/node2.key.pem:/etc/quorumdb/certs/node2.key.pem:ro
 
   node3:
-    build:
-      context: ..
-      dockerfile: infra/Dockerfile
+    <<: *quorum-common
+    environment:
+      RUST_LOG: ${RUST_LOG:-quorum_server=info}
+      QUORUM_METRICS_PORT: "9103"
+      QUORUM_TLS_CA: /etc/quorumdb/certs/ca.crt.pem
+      QUORUM_TLS_CERT: /etc/quorumdb/certs/node3.crt.pem
+      QUORUM_TLS_KEY: /etc/quorumdb/certs/node3.key.pem
+      QUORUM_REQUIRE_CLIENT_MTLS: ${QUORUM_REQUIRE_CLIENT_MTLS:-true}
+      QUORUM_RO_TOKENS: ${QUORUM_RO_TOKENS:?Run scripts/gen_dev_certs.py or set QUORUM_RO_TOKENS}
+      QUORUM_RW_TOKENS: ${QUORUM_RW_TOKENS:?Run scripts/gen_dev_certs.py or set QUORUM_RW_TOKENS}
+      QUORUM_ADMIN_TOKENS: ${QUORUM_ADMIN_TOKENS:?Run scripts/gen_dev_certs.py or set QUORUM_ADMIN_TOKENS}
+      QUORUM_PEER_TOKEN: ${QUORUM_PEER_TOKEN:?Run scripts/gen_dev_certs.py or set QUORUM_PEER_TOKEN}
     command:
       - "--node-id=3"
+      - "--cluster-id=quorumdb-compose"
       - "--listen=0.0.0.0:7103"
       - "--metrics-addr=0.0.0.0:9103"
       - "--peer=1=node1:7101"
       - "--peer=2=node2:7102"
       - "--data-dir=/var/lib/quorumdb/node3"
+      - "--election-timeout-ms=360"
     ports:
-      - "7103:7103"
-      - "9103:9103"
+      - "127.0.0.1:7103:7103"
+      - "127.0.0.1:9103:9103"
     volumes:
       - node3_data:/var/lib/quorumdb/node3
+      - ./certs/ca.crt.pem:/etc/quorumdb/certs/ca.crt.pem:ro
+      - ./certs/node3.crt.pem:/etc/quorumdb/certs/node3.crt.pem:ro
+      - ./certs/node3.key.pem:/etc/quorumdb/certs/node3.key.pem:ro
+
+networks:
+  quorum_cluster:
+    driver: bridge
 
 volumes:
   node1_data:

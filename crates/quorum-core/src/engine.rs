@@ -2,7 +2,7 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use crate::error::{EngineError, Result};
 use crate::lock::DirLock;
@@ -117,9 +117,118 @@ impl std::fmt::Debug for EngineInner {
     }
 }
 
+#[derive(Debug, Default)]
+struct CompactionGate {
+    state: Mutex<(bool, bool)>, // (compact_active, snapshot_active)
+    cv: Condvar,
+}
+
+impl CompactionGate {
+    fn lock_compaction(&self) -> CompactionGateGuard<'_> {
+        let mut g = self.state.lock().expect("compaction gate lock");
+        while g.0 || g.1 {
+            g = self.cv.wait(g).expect("compaction gate lock");
+        }
+        g.0 = true;
+        CompactionGateGuard {
+            gate: self,
+            is_snapshot: false,
+        }
+    }
+
+    fn lock_snapshot_owned(gate: Arc<Self>) -> SnapshotGateGuard {
+        let mut g = gate.state.lock().expect("compaction gate lock");
+        while g.0 {
+            g = gate.cv.wait(g).expect("compaction gate lock");
+        }
+        g.1 = true;
+        drop(g);
+        SnapshotGateGuard { gate }
+    }
+}
+
+#[derive(Debug)]
+struct CompactionGateGuard<'a> {
+    gate: &'a CompactionGate,
+    is_snapshot: bool,
+}
+
+impl Drop for CompactionGateGuard<'_> {
+    fn drop(&mut self) {
+        let mut g = self.gate.state.lock().expect("compaction gate lock");
+        if self.is_snapshot {
+            g.1 = false;
+        } else {
+            g.0 = false;
+        }
+        self.gate.cv.notify_all();
+    }
+}
+
+#[derive(Debug)]
+struct SnapshotGateGuard {
+    gate: Arc<CompactionGate>,
+}
+
+impl Drop for SnapshotGateGuard {
+    fn drop(&mut self) {
+        let mut g = self.gate.state.lock().expect("compaction gate lock");
+        g.1 = false;
+        self.gate.cv.notify_all();
+    }
+}
+
+/// Point-in-time immutable SSTable snapshot view pinning compaction until streaming completes.
+#[derive(Debug)]
+pub struct ImmutableSnapshotView {
+    _gate_guard: SnapshotGateGuard,
+    captured_seq: SequenceNumber,
+    sst_refs: Vec<(u64, PathBuf)>,
+}
+
+impl ImmutableSnapshotView {
+    pub fn captured_seq(&self) -> SequenceNumber {
+        self.captured_seq
+    }
+
+    pub fn stream_entries<F>(&self, chunk_size: usize, mut on_batch: F) -> Result<()>
+    where
+        F: FnMut(&[(Vec<u8>, Vec<u8>)]) -> Result<()>,
+    {
+        let mut readers = Vec::with_capacity(self.sst_refs.len());
+        for (id, path) in &self.sst_refs {
+            readers.push(SstReader::open(*id, path)?);
+        }
+        let iters: Vec<Box<dyn Iterator<Item = Result<SstEntry>> + '_>> = readers
+            .iter()
+            .map(|r| {
+                Box::new(r.iter_range(b"", None)) as Box<dyn Iterator<Item = Result<SstEntry>> + '_>
+            })
+            .collect();
+        let merge = StreamingMergeIter::new(iters)?;
+        let cap = chunk_size.max(1);
+        let mut batch = Vec::with_capacity(cap);
+        for item in merge {
+            let (key, val) = item?;
+            if let MemValue::Put { value, .. } = val {
+                batch.push((key, value));
+                if batch.len() >= cap {
+                    on_batch(&batch)?;
+                    batch.clear();
+                }
+            }
+        }
+        if !batch.is_empty() {
+            on_batch(&batch)?;
+        }
+        Ok(())
+    }
+}
+
 /// Thread-safe serialized handle to a single-node QuorumDB directory.
 #[derive(Debug)]
 pub struct Engine {
+    compaction_gate: Arc<CompactionGate>,
     inner: Mutex<EngineInner>,
 }
 
@@ -283,6 +392,7 @@ impl Engine {
 
         let wal = Box::new(RealWalFile::open_append(&active_wal_path)?);
         Ok(Self {
+            compaction_gate: Arc::new(CompactionGate::default()),
             inner: Mutex::new(EngineInner {
                 dir,
                 options,
@@ -383,9 +493,33 @@ impl Engine {
         if !start_inclusive.is_empty() {
             validate_key(start_inclusive)?;
         }
+        self.scan_inner(Some(start_inclusive), false, end_exclusive, limit)
+    }
+
+    /// Paginated range scan strictly after `after_exclusive` within `[.., end_exclusive)`.
+    pub fn scan_after(
+        &self,
+        after_exclusive: Option<&[u8]>,
+        end_exclusive: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<Vec<KeyValue>> {
+        if let Some(after) = after_exclusive {
+            validate_key(after)?;
+        }
+        self.scan_inner(after_exclusive, true, end_exclusive, limit)
+    }
+
+    fn scan_inner(
+        &self,
+        lower: Option<&[u8]>,
+        strictly_after: bool,
+        end_exclusive: Option<&[u8]>,
+        limit: usize,
+    ) -> Result<Vec<KeyValue>> {
+        let start_inclusive = lower.unwrap_or(b"");
         if let Some(end) = end_exclusive {
             validate_key(end)?;
-            if start_inclusive >= end {
+            if !start_inclusive.is_empty() && start_inclusive >= end {
                 return Ok(Vec::new());
             }
         }
@@ -403,8 +537,12 @@ impl Engine {
             .memtable
             .iter()
             .filter(move |(k, _)| {
-                k.as_slice() >= start_inclusive
-                    && end_exclusive.is_none_or(|end| k.as_slice() < end)
+                let lb_ok = if strictly_after {
+                    lower.is_none_or(|a| k.as_slice() > a)
+                } else {
+                    k.as_slice() >= start_inclusive
+                };
+                lb_ok && end_exclusive.is_none_or(|end| k.as_slice() < end)
             })
             .map(|(k, v)| {
                 Ok(SstEntry {
@@ -422,6 +560,13 @@ impl Engine {
         let mut out = Vec::with_capacity(limit.min(1024));
         for item in merge {
             let (key, val) = item?;
+            if strictly_after {
+                if let Some(a) = lower {
+                    if key.as_slice() <= a {
+                        continue;
+                    }
+                }
+            }
             if let MemValue::Put { value, .. } = val {
                 out.push(KeyValue { key, value });
                 if out.len() >= limit {
@@ -430,6 +575,139 @@ impl Engine {
             }
         }
         Ok(out)
+    }
+
+    /// Flush memtable cleanly inside compaction gate and capture immutable SSTable handles
+    /// for coherent, lock-free streaming snapshot creation without holding the write lock.
+    pub fn capture_immutable_snapshot_view(&self) -> Result<ImmutableSnapshotView> {
+        let gate_guard = CompactionGate::lock_snapshot_owned(Arc::clone(&self.compaction_gate));
+
+        let (captured_seq, sst_refs): (SequenceNumber, Vec<(u64, PathBuf)>) = {
+            let mut guard = self.lock_unpoisoned()?;
+            if !guard.memtable.is_empty() {
+                Self::flush_guard(&mut guard, None)?;
+            }
+            let seq = guard.last_sequence;
+            let refs = guard
+                .sstables
+                .iter()
+                .map(|s| (s.id(), guard.dir.join(sst_file_name(s.id()))))
+                .collect();
+            (seq, refs)
+        };
+
+        Ok(ImmutableSnapshotView {
+            _gate_guard: gate_guard,
+            captured_seq,
+            sst_refs,
+        })
+    }
+
+    /// Flush live memtable cleanly, capture immutable SSTables at a coherent checkpoint sequence,
+    /// and stream sorted `(key, value)` entries in bounded batches without holding the write lock.
+    pub fn stream_consistent_entries<F>(
+        &self,
+        chunk_size: usize,
+        on_batch: F,
+    ) -> Result<SequenceNumber>
+    where
+        F: FnMut(&[(Vec<u8>, Vec<u8>)]) -> Result<()>,
+    {
+        let view = self.capture_immutable_snapshot_view()?;
+        let seq = view.captured_seq();
+        view.stream_entries(chunk_size, on_batch)?;
+        Ok(seq)
+    }
+
+    /// Atomically replace local LSM storage contents with a verified `QSNP` snapshot file.
+    pub fn install_snapshot_from_qsnap(
+        &self,
+        snap_path: &Path,
+    ) -> Result<(crate::raft_storage::snapshot::SnapshotMeta, SequenceNumber)> {
+        use crate::raft_storage::snapshot::SnapshotEntryIter;
+
+        let _compaction_guard = self.compaction_gate.lock_compaction();
+        let mut guard = self.lock_unpoisoned()?;
+
+        let assign_seq = guard.last_sequence.saturating_add(1).max(1);
+        let (snap_meta, entry_iter) = SnapshotEntryIter::open_verified(snap_path, assign_seq)?;
+
+        let new_sst_id = guard.manifest.next_sstable_id;
+        let new_wal_gen = guard
+            .wal_generation
+            .checked_add(1)
+            .ok_or_else(|| EngineError::InvalidInput("WAL generation overflow".to_string()))?;
+
+        let (active_sstables, new_readers, next_sst_id) = if snap_meta.entry_count > 0 {
+            let tmp_sst_path = guard.dir.join(format!("tmp.sst.{new_sst_id:08}"));
+            let final_sst_path = guard.dir.join(sst_file_name(new_sst_id));
+            let _ = std::fs::remove_file(&tmp_sst_path);
+            let meta = write_sstable_fallible(
+                &tmp_sst_path,
+                new_sst_id,
+                entry_iter,
+                guard.options.sstable_block_bytes,
+            )
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&tmp_sst_path);
+            })?;
+            std::fs::rename(&tmp_sst_path, &final_sst_path).map_err(|source| EngineError::Io {
+                op: "rename installed snapshot SSTable",
+                source,
+            })?;
+            sync_dir(&guard.dir)?;
+            let reader = SstReader::open(new_sst_id, &final_sst_path)?;
+            (
+                vec![ManifestTableRef {
+                    id: meta.id,
+                    min_seq: meta.min_seq,
+                    max_seq: meta.max_seq,
+                    entry_count: meta.entry_count,
+                    file_bytes: meta.file_bytes,
+                }],
+                vec![reader],
+                new_sst_id + 1,
+            )
+        } else {
+            (Vec::new(), Vec::new(), new_sst_id)
+        };
+
+        let new_wal_path = guard.dir.join(wal_file_name(new_wal_gen));
+        create_empty_wal(&guard.dir, &new_wal_path)?;
+        let new_wal = RealWalFile::open_append(&new_wal_path)?;
+
+        let new_manifest = ManifestData {
+            checkpoint_sequence: assign_seq,
+            active_wal_generation: new_wal_gen,
+            next_sstable_id: next_sst_id,
+            active_sstables,
+        };
+        publish_manifest_with_hooks(&mut guard, &new_manifest)?;
+
+        let old_sst_paths: Vec<PathBuf> = guard
+            .sstables
+            .iter()
+            .map(|s| guard.dir.join(sst_file_name(s.id())))
+            .collect();
+        let old_wal_path = guard.wal_path.clone();
+
+        guard.manifest = new_manifest;
+        guard.manifest_exists = true;
+        guard.sstables = new_readers;
+        guard.wal = Box::new(new_wal);
+        guard.wal_generation = new_wal_gen;
+        guard.wal_path = new_wal_path;
+        guard.wal_bytes = 0;
+        guard.last_sequence = assign_seq;
+        guard.truncated_tail_bytes_on_open = 0;
+        guard.memtable.clear();
+
+        for p in old_sst_paths {
+            let _ = std::fs::remove_file(p);
+        }
+        let _ = std::fs::remove_file(old_wal_path);
+        let _ = sync_dir(&guard.dir);
+        Ok((snap_meta, assign_seq))
     }
 
     /// Freeze memtable, write immutable SSTable, rotate WAL, and publish `MANIFEST` durably.
@@ -445,6 +723,10 @@ impl Engine {
 
     fn flush_internal(&self, legacy_fp: Option<FlushFailpoint>) -> Result<()> {
         let mut guard = self.lock_unpoisoned()?;
+        Self::flush_guard(&mut guard, legacy_fp)
+    }
+
+    fn flush_guard(guard: &mut EngineInner, legacy_fp: Option<FlushFailpoint>) -> Result<()> {
         if guard.memtable.is_empty() {
             return Ok(());
         }
@@ -458,7 +740,7 @@ impl Engine {
         let final_sst_path = guard.dir.join(sst_file_name(new_sst_id));
         let _ = std::fs::remove_file(&tmp_sst_path);
 
-        fire_hook(&mut guard, Failpoint::TempTableWrite)?;
+        fire_hook(guard, Failpoint::TempTableWrite)?;
         let meta = match write_sstable(
             &tmp_sst_path,
             new_sst_id,
@@ -472,12 +754,12 @@ impl Engine {
             }
         };
 
-        fire_hook(&mut guard, Failpoint::TempTableSync)?;
+        fire_hook(guard, Failpoint::TempTableSync)?;
         if legacy_fp == Some(FlushFailpoint::AfterTempSstWriteBeforeRename) {
-            return poison_failpoint(&mut guard, "AfterTempSstWriteBeforeRename");
+            return poison_failpoint(guard, "AfterTempSstWriteBeforeRename");
         }
 
-        fire_hook(&mut guard, Failpoint::TableRename)?;
+        fire_hook(guard, Failpoint::TableRename)?;
         if let Err(source) = std::fs::rename(&tmp_sst_path, &final_sst_path) {
             guard.poisoned = true;
             return Err(EngineError::Io {
@@ -487,20 +769,20 @@ impl Engine {
         }
 
         if legacy_fp == Some(FlushFailpoint::AfterSstRenameBeforeDirSync) {
-            return poison_failpoint(&mut guard, "AfterSstRenameBeforeDirSync");
+            return poison_failpoint(guard, "AfterSstRenameBeforeDirSync");
         }
 
-        fire_hook(&mut guard, Failpoint::TableDirSync)?;
+        fire_hook(guard, Failpoint::TableDirSync)?;
         if let Err(err) = sync_dir(&guard.dir) {
             guard.poisoned = true;
             return Err(err);
         }
 
         if legacy_fp == Some(FlushFailpoint::AfterSstDirSyncBeforeNewWal) {
-            return poison_failpoint(&mut guard, "AfterSstDirSyncBeforeNewWal");
+            return poison_failpoint(guard, "AfterSstDirSyncBeforeNewWal");
         }
 
-        fire_hook(&mut guard, Failpoint::WalRotation)?;
+        fire_hook(guard, Failpoint::WalRotation)?;
         let new_wal_path = guard.dir.join(wal_file_name(new_wal_gen));
         if let Err(err) = create_empty_wal(&guard.dir, &new_wal_path) {
             guard.poisoned = true;
@@ -508,7 +790,7 @@ impl Engine {
         }
 
         if legacy_fp == Some(FlushFailpoint::AfterNewWalCreateBeforeManifest) {
-            return poison_failpoint(&mut guard, "AfterNewWalCreateBeforeManifest");
+            return poison_failpoint(guard, "AfterNewWalCreateBeforeManifest");
         }
 
         let mut new_manifest = guard.manifest.clone();
@@ -541,7 +823,7 @@ impl Engine {
             }
         };
 
-        publish_manifest_with_hooks(&mut guard, &new_manifest)?;
+        publish_manifest_with_hooks(guard, &new_manifest)?;
 
         let old_wal_path = guard.wal_path.clone();
         guard.manifest = new_manifest;
@@ -554,9 +836,9 @@ impl Engine {
         guard.truncated_tail_bytes_on_open = 0;
         guard.memtable.clear();
 
-        fire_hook(&mut guard, Failpoint::OldFileDeletion)?;
+        fire_hook(guard, Failpoint::OldFileDeletion)?;
         if legacy_fp == Some(FlushFailpoint::AfterManifestPublishBeforeOldWalDelete) {
-            return poison_failpoint(&mut guard, "AfterManifestPublishBeforeOldWalDelete");
+            return poison_failpoint(guard, "AfterManifestPublishBeforeOldWalDelete");
         }
 
         let _ = std::fs::remove_file(&old_wal_path);
@@ -567,6 +849,7 @@ impl Engine {
     /// Manually merge all active SSTables into one sorted SSTable, keeping newest sequence
     /// per key and preserving tombstones by default (Section 3 & 5 M3).
     pub fn compact(&self) -> Result<()> {
+        let _compaction_guard = self.compaction_gate.lock_compaction();
         let mut guard = self.lock_unpoisoned()?;
         if guard.sstables.len() < 2 {
             return Ok(());

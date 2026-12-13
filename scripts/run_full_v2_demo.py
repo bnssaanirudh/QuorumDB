@@ -39,6 +39,8 @@ def start_3node_cluster(bin_path: Path, base_dir: Path) -> tuple[dict[int, subpr
             "--listen", f"127.0.0.1:{ports[nid]}",
             "--data-dir", str(base_dir / f"n{nid}"),
             "--election-timeout-ms", str(150 + nid * 60),
+            "--max-segment-bytes", "2048",
+            "--raft-compact-entries", "5",
         ]
         for pid, pport in ports.items():
             if pid != nid:
@@ -109,27 +111,47 @@ def main() -> int:
         for k in [sec_sample[0]["key"], sec_sample[50]["key"], "sec:audit:status"]:
             assert surviving.get(k.encode("utf-8")) == oracle[k]
 
-        # Export snapshot from Cluster A leader and restore into fresh Cluster B.
+        # Trigger compaction snapshot and export via Cluster A, then restore safely offline into Cluster B via `quorum restore-cluster`.
+        for extra in range(12):
+            surviving.batch_commit([WriteOp("put", f"sec:extra:{extra}".encode(), b"ok")], request_id=f"sec-extra-{extra}")
         snap = surviving._rpc("127.0.0.1", ports_a[leader_2], {"SnapshotExport": {"auth_token": None}})
         snap_body = snap["SnapshotExport"]
         assert snap_body["ok"]
 
+        snap_file = None
+        deadline = time.time() + 5.0
+        while snap_file is None and time.time() < deadline:
+            candidates = sorted((work / "cluster_a" / f"n{leader_2}").glob("*.qsnap"))
+            if candidates:
+                snap_file = candidates[-1]
+                break
+            time.sleep(0.05)
+        assert snap_file is not None, "expected QSNP snapshot from Cluster A"
+
+        client.close()
+        surviving.close()
+        for p in procs_a.values():
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+
+        for nid in (1, 2, 3):
+            subprocess.run(
+                [
+                    "./target/release/quorum",
+                    "--db", str(work / "cluster_b" / f"n{nid}"),
+                    "restore-cluster",
+                    "--snapshot", str(snap_file),
+                    "--cluster-id", "quorumdb-default",
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+
         procs_b, ports_b = start_3node_cluster(bin_path, work / "cluster_b")
         client_b = QuorumClient([("127.0.0.1", ports_b[i]) for i in (1, 2, 3)], namespace="sec_demo")
         leader_b = wait_leader(client_b)
-        restore = client_b._rpc(
-            "127.0.0.1",
-            ports_b[leader_b],
-            {
-                "SnapshotRestore": {
-                    "entries": snap_body["entries"],
-                    "expected_digest": snap_body["digest"],
-                    "auth_token": None,
-                }
-            },
-        )
-        assert restore["Simple"]["ok"]
-
+        assert client_b.get(b"sec:audit:status") == b"transferred"
         snap_b = client_b._rpc("127.0.0.1", ports_b[leader_b], {"SnapshotExport": {"auth_token": None}})
         assert snap_b["SnapshotExport"]["digest"] == snap_body["digest"]
 

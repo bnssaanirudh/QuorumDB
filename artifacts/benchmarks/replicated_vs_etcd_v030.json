@@ -1,0 +1,539 @@
+{
+  "schema": "quorumdb.v030.replicated_vs_etcd",
+  "start_ts": "2026-12-13T10:23:44.879248+00:00",
+  "end_ts": "2026-12-13T10:24:12.652474+00:00",
+  "environment": {
+    "git_commit": "bf2462cf6e4099cd601520dc89654704571ad04d",
+    "os": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+    "kernel": "6.6.87.2-microsoft-standard-WSL2",
+    "machine": "x86_64",
+    "cpu_model": "13th Gen Intel(R) Core(TM) i5-1335U",
+    "cpu_cores_logical": 12,
+    "mem_total": "7949516 kB",
+    "fs_mount": "/dev/sdd       ext4 1055762868 10183688 991875708   2% /",
+    "rustc_version": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "python_version": "3.14.4",
+    "etcd_version": "etcd Version: 3.7.4",
+    "rocksdb_baseline_version": "9.11.2 (C++17 librocksdb)"
+  },
+  "limitations": [
+    "Matched 300ms election timeout and persistent client connection pools (Python QuorumClient TCP keep-alive vs http.client.HTTPConnection keep-alive).",
+    "Protocol difference remains: QuorumDB uses length-prefixed framed TCP+JSON RPC; etcd uses HTTP/1.1 JSON v3 gateway.",
+    "etcd uses WAL batch/group commit and BoltDB B+tree; QuorumDB uses Raft+LSM per-commit fsync."
+  ],
+  "workloads": [
+    {
+      "workload": "write_only",
+      "val_bytes": 128,
+      "quorumdb": {
+        "system": "quorumdb_3node_tcp",
+        "mix": "write_only",
+        "val_bytes": 128,
+        "election_timeout_ms_range": "220..340",
+        "concurrency_matrix": [
+          {
+            "clients": 1,
+            "ops": 320,
+            "elapsed_sec": 0.114,
+            "ops_per_sec": 2795.13,
+            "p50_ms": 0.304,
+            "p95_ms": 0.404,
+            "p99_ms": 1.371
+          },
+          {
+            "clients": 4,
+            "ops": 320,
+            "elapsed_sec": 0.073,
+            "ops_per_sec": 4397.66,
+            "p50_ms": 0.817,
+            "p95_ms": 1.111,
+            "p99_ms": 1.311
+          },
+          {
+            "clients": 16,
+            "ops": 320,
+            "elapsed_sec": 0.124,
+            "ops_per_sec": 2576.37,
+            "p50_ms": 4.63,
+            "p95_ms": 6.091,
+            "p99_ms": 6.662
+          },
+          {
+            "clients": 32,
+            "ops": 320,
+            "elapsed_sec": 0.172,
+            "ops_per_sec": 1855.15,
+            "p50_ms": 7.212,
+            "p95_ms": 15.324,
+            "p99_ms": 16.617
+          }
+        ],
+        "failover_commit_ms": 316.55,
+        "post_failover_ops_per_sec": 2065.26
+      },
+      "etcd": {
+        "system": "etcd_v3_7_4_http_keepalive",
+        "mix": "write_only",
+        "val_bytes": 128,
+        "election_timeout_ms": 300,
+        "heartbeat_interval_ms": 60,
+        "concurrency_matrix": [
+          {
+            "clients": 1,
+            "ops": 320,
+            "elapsed_sec": 0.308,
+            "ops_per_sec": 1039.71,
+            "p50_ms": 0.921,
+            "p95_ms": 1.198,
+            "p99_ms": 1.383
+          },
+          {
+            "clients": 4,
+            "ops": 320,
+            "elapsed_sec": 0.134,
+            "ops_per_sec": 2390.67,
+            "p50_ms": 1.442,
+            "p95_ms": 2.329,
+            "p99_ms": 2.77
+          },
+          {
+            "clients": 16,
+            "ops": 320,
+            "elapsed_sec": 0.158,
+            "ops_per_sec": 2026.98,
+            "p50_ms": 4.778,
+            "p95_ms": 11.192,
+            "p99_ms": 13.515
+          },
+          {
+            "clients": 32,
+            "ops": 320,
+            "elapsed_sec": 0.188,
+            "ops_per_sec": 1700.93,
+            "p50_ms": 6.858,
+            "p95_ms": 17.375,
+            "p99_ms": 21.52
+          }
+        ],
+        "failover_commit_ms": 1509.18,
+        "post_failover_ops_per_sec": 1010.41
+      }
+    },
+    {
+      "workload": "read_only",
+      "val_bytes": 128,
+      "quorumdb": {
+        "system": "quorumdb_3node_tcp",
+        "mix": "read_only",
+        "val_bytes": 128,
+        "election_timeout_ms_range": "220..340",
+        "concurrency_matrix": [
+          {
+            "clients": 1,
+            "ops": 640,
+            "elapsed_sec": 0.188,
+            "ops_per_sec": 3397.95,
+            "p50_ms": 0.278,
+            "p95_ms": 0.403,
+            "p99_ms": 0.508
+          },
+          {
+            "clients": 4,
+            "ops": 640,
+            "elapsed_sec": 0.135,
+            "ops_per_sec": 4754.93,
+            "p50_ms": 0.763,
+            "p95_ms": 1.101,
+            "p99_ms": 1.334
+          },
+          {
+            "clients": 16,
+            "ops": 640,
+            "elapsed_sec": 0.163,
+            "ops_per_sec": 3920.68,
+            "p50_ms": 3.411,
+            "p95_ms": 4.369,
+            "p99_ms": 4.894
+          },
+          {
+            "clients": 32,
+            "ops": 640,
+            "elapsed_sec": 0.189,
+            "ops_per_sec": 3382.87,
+            "p50_ms": 6.752,
+            "p95_ms": 9.037,
+            "p99_ms": 10.232
+          }
+        ],
+        "failover_commit_ms": 312.91,
+        "post_failover_ops_per_sec": 2104.53
+      },
+      "etcd": {
+        "system": "etcd_v3_7_4_http_keepalive",
+        "mix": "read_only",
+        "val_bytes": 128,
+        "election_timeout_ms": 300,
+        "heartbeat_interval_ms": 60,
+        "concurrency_matrix": [
+          {
+            "clients": 1,
+            "ops": 640,
+            "elapsed_sec": 0.44,
+            "ops_per_sec": 1455.68,
+            "p50_ms": 0.661,
+            "p95_ms": 0.833,
+            "p99_ms": 0.975
+          },
+          {
+            "clients": 4,
+            "ops": 640,
+            "elapsed_sec": 0.214,
+            "ops_per_sec": 2989.92,
+            "p50_ms": 1.195,
+            "p95_ms": 1.892,
+            "p99_ms": 2.54
+          },
+          {
+            "clients": 16,
+            "ops": 640,
+            "elapsed_sec": 0.242,
+            "ops_per_sec": 2642.57,
+            "p50_ms": 4.406,
+            "p95_ms": 9.833,
+            "p99_ms": 13.192
+          },
+          {
+            "clients": 32,
+            "ops": 640,
+            "elapsed_sec": 0.296,
+            "ops_per_sec": 2161.71,
+            "p50_ms": 7.615,
+            "p95_ms": 21.338,
+            "p99_ms": 29.183
+          }
+        ],
+        "failover_commit_ms": 1508.02,
+        "post_failover_ops_per_sec": 1369.24
+      }
+    },
+    {
+      "workload": "rw80_20",
+      "val_bytes": 128,
+      "quorumdb": {
+        "system": "quorumdb_3node_tcp",
+        "mix": "rw80_20",
+        "val_bytes": 128,
+        "election_timeout_ms_range": "220..340",
+        "concurrency_matrix": [
+          {
+            "clients": 1,
+            "ops": 480,
+            "elapsed_sec": 0.13,
+            "ops_per_sec": 3697.41,
+            "p50_ms": 0.257,
+            "p95_ms": 0.355,
+            "p99_ms": 0.406
+          },
+          {
+            "clients": 4,
+            "ops": 480,
+            "elapsed_sec": 0.119,
+            "ops_per_sec": 4035.18,
+            "p50_ms": 0.879,
+            "p95_ms": 1.371,
+            "p99_ms": 1.726
+          },
+          {
+            "clients": 16,
+            "ops": 480,
+            "elapsed_sec": 0.157,
+            "ops_per_sec": 3066.57,
+            "p50_ms": 4.065,
+            "p95_ms": 5.78,
+            "p99_ms": 6.669
+          },
+          {
+            "clients": 32,
+            "ops": 480,
+            "elapsed_sec": 0.169,
+            "ops_per_sec": 2845.66,
+            "p50_ms": 6.727,
+            "p95_ms": 10.898,
+            "p99_ms": 11.83
+          }
+        ],
+        "failover_commit_ms": 307.64,
+        "post_failover_ops_per_sec": 2194.22
+      },
+      "etcd": {
+        "system": "etcd_v3_7_4_http_keepalive",
+        "mix": "rw80_20",
+        "val_bytes": 128,
+        "election_timeout_ms": 300,
+        "heartbeat_interval_ms": 60,
+        "concurrency_matrix": [
+          {
+            "clients": 1,
+            "ops": 480,
+            "elapsed_sec": 0.351,
+            "ops_per_sec": 1365.88,
+            "p50_ms": 0.701,
+            "p95_ms": 0.906,
+            "p99_ms": 0.957
+          },
+          {
+            "clients": 4,
+            "ops": 480,
+            "elapsed_sec": 0.192,
+            "ops_per_sec": 2504.61,
+            "p50_ms": 1.385,
+            "p95_ms": 2.384,
+            "p99_ms": 3.133
+          },
+          {
+            "clients": 16,
+            "ops": 480,
+            "elapsed_sec": 0.211,
+            "ops_per_sec": 2273.33,
+            "p50_ms": 4.638,
+            "p95_ms": 11.169,
+            "p99_ms": 14.07
+          },
+          {
+            "clients": 32,
+            "ops": 480,
+            "elapsed_sec": 0.25,
+            "ops_per_sec": 1917.99,
+            "p50_ms": 7.41,
+            "p95_ms": 20.105,
+            "p99_ms": 26.46
+          }
+        ],
+        "failover_commit_ms": 1510.4,
+        "post_failover_ops_per_sec": 1076.78
+      }
+    },
+    {
+      "workload": "rw50_50",
+      "val_bytes": 1024,
+      "quorumdb": {
+        "system": "quorumdb_3node_tcp",
+        "mix": "rw50_50",
+        "val_bytes": 1024,
+        "election_timeout_ms_range": "220..340",
+        "concurrency_matrix": [
+          {
+            "clients": 1,
+            "ops": 320,
+            "elapsed_sec": 0.114,
+            "ops_per_sec": 2809.28,
+            "p50_ms": 0.337,
+            "p95_ms": 0.449,
+            "p99_ms": 0.49
+          },
+          {
+            "clients": 4,
+            "ops": 320,
+            "elapsed_sec": 0.105,
+            "ops_per_sec": 3035.48,
+            "p50_ms": 1.088,
+            "p95_ms": 1.965,
+            "p99_ms": 2.469
+          },
+          {
+            "clients": 16,
+            "ops": 320,
+            "elapsed_sec": 0.112,
+            "ops_per_sec": 2847.57,
+            "p50_ms": 3.489,
+            "p95_ms": 7.618,
+            "p99_ms": 9.922
+          },
+          {
+            "clients": 32,
+            "ops": 320,
+            "elapsed_sec": 0.161,
+            "ops_per_sec": 1983.28,
+            "p50_ms": 6.779,
+            "p95_ms": 12.239,
+            "p99_ms": 15.401
+          }
+        ],
+        "failover_commit_ms": 315.28,
+        "post_failover_ops_per_sec": 1637.19
+      },
+      "etcd": {
+        "system": "etcd_v3_7_4_http_keepalive",
+        "mix": "rw50_50",
+        "val_bytes": 1024,
+        "election_timeout_ms": 300,
+        "heartbeat_interval_ms": 60,
+        "concurrency_matrix": [
+          {
+            "clients": 1,
+            "ops": 320,
+            "elapsed_sec": 0.273,
+            "ops_per_sec": 1171.12,
+            "p50_ms": 0.796,
+            "p95_ms": 1.083,
+            "p99_ms": 1.388
+          },
+          {
+            "clients": 4,
+            "ops": 320,
+            "elapsed_sec": 0.126,
+            "ops_per_sec": 2535.54,
+            "p50_ms": 1.324,
+            "p95_ms": 2.095,
+            "p99_ms": 2.456
+          },
+          {
+            "clients": 16,
+            "ops": 320,
+            "elapsed_sec": 0.147,
+            "ops_per_sec": 2175.12,
+            "p50_ms": 4.265,
+            "p95_ms": 10.528,
+            "p99_ms": 13.237
+          },
+          {
+            "clients": 32,
+            "ops": 320,
+            "elapsed_sec": 0.18,
+            "ops_per_sec": 1779.08,
+            "p50_ms": 5.777,
+            "p95_ms": 16.192,
+            "p99_ms": 20.451
+          }
+        ],
+        "failover_commit_ms": 1509.81,
+        "post_failover_ops_per_sec": 991.07
+      }
+    },
+    {
+      "workload": "batch5",
+      "val_bytes": 128,
+      "quorumdb": {
+        "system": "quorumdb_3node_tcp",
+        "mix": "batch5",
+        "val_bytes": 128,
+        "election_timeout_ms_range": "220..340",
+        "concurrency_matrix": [
+          {
+            "clients": 1,
+            "ops": 320,
+            "elapsed_sec": 0.195,
+            "ops_per_sec": 1642.97,
+            "p50_ms": 0.542,
+            "p95_ms": 0.896,
+            "p99_ms": 1.035
+          },
+          {
+            "clients": 4,
+            "ops": 320,
+            "elapsed_sec": 0.104,
+            "ops_per_sec": 3073.04,
+            "p50_ms": 1.035,
+            "p95_ms": 1.821,
+            "p99_ms": 2.298
+          },
+          {
+            "clients": 16,
+            "ops": 320,
+            "elapsed_sec": 0.134,
+            "ops_per_sec": 2395.44,
+            "p50_ms": 4.392,
+            "p95_ms": 9.403,
+            "p99_ms": 11.724
+          },
+          {
+            "clients": 32,
+            "ops": 320,
+            "elapsed_sec": 0.161,
+            "ops_per_sec": 1992.42,
+            "p50_ms": 7.135,
+            "p95_ms": 17.309,
+            "p99_ms": 22.279
+          }
+        ],
+        "failover_commit_ms": 310.85,
+        "post_failover_ops_per_sec": 1988.12
+      },
+      "etcd": {
+        "system": "etcd_v3_7_4_http_keepalive",
+        "mix": "batch5",
+        "val_bytes": 128,
+        "election_timeout_ms": 300,
+        "heartbeat_interval_ms": 60,
+        "concurrency_matrix": [
+          {
+            "clients": 1,
+            "ops": 320,
+            "elapsed_sec": 0.305,
+            "ops_per_sec": 1048.45,
+            "p50_ms": 0.895,
+            "p95_ms": 1.227,
+            "p99_ms": 1.48
+          },
+          {
+            "clients": 4,
+            "ops": 320,
+            "elapsed_sec": 0.129,
+            "ops_per_sec": 2486.23,
+            "p50_ms": 1.388,
+            "p95_ms": 2.313,
+            "p99_ms": 2.971
+          },
+          {
+            "clients": 16,
+            "ops": 320,
+            "elapsed_sec": 0.153,
+            "ops_per_sec": 2089.66,
+            "p50_ms": 4.306,
+            "p95_ms": 9.834,
+            "p99_ms": 13.331
+          },
+          {
+            "clients": 32,
+            "ops": 320,
+            "elapsed_sec": 0.191,
+            "ops_per_sec": 1674.55,
+            "p50_ms": 6.333,
+            "p95_ms": 18.017,
+            "p99_ms": 21.518
+          }
+        ],
+        "failover_commit_ms": 1510.05,
+        "post_failover_ops_per_sec": 1334.99
+      }
+    }
+  ],
+  "quorumdb_mtls_overhead_sample": {
+    "system": "quorumdb_3node_mtls",
+    "mix": "rw50_50",
+    "val_bytes": 128,
+    "election_timeout_ms_range": "220..340",
+    "concurrency_matrix": [
+      {
+        "clients": 1,
+        "ops": 320,
+        "elapsed_sec": 0.15,
+        "ops_per_sec": 2133.21,
+        "p50_ms": 0.39,
+        "p95_ms": 0.586,
+        "p99_ms": 0.758
+      },
+      {
+        "clients": 16,
+        "ops": 320,
+        "elapsed_sec": 0.13,
+        "ops_per_sec": 2457.08,
+        "p50_ms": 4.612,
+        "p95_ms": 5.87,
+        "p99_ms": 6.585
+      }
+    ],
+    "failover_commit_ms": 318.56,
+    "post_failover_ops_per_sec": 2493.35
+  }
+}

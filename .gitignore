@@ -25,6 +25,16 @@ __pycache__/
 /artifacts/*.tar.gz
 /artifacts/*.sha256
 !/artifacts/README.md
+!/artifacts/manifests/*.json
+!/artifacts/correctness/*.json
+!/artifacts/persistence/*.json
+!/artifacts/consensus/*.json
+!/artifacts/snapshots/*.json
+!/artifacts/security/*.json
+!/artifacts/benchmarks/*.json
+!/artifacts/fault_campaigns/*.json
+!/artifacts/deployment/*.json
+!/artifacts/release/*.json
 
 # Runtime database files
 /demo-db/
@@ -34,7 +44,20 @@ LOCK
 MANIFEST
 tmp.*
 
-# Environment
+# Environment & local TLS credentials (never commit private keys or live secrets)
 .env
 .env.*
 !.env.example
+!/infra/.env.example
+/infra/certs/
+/certs/
+*.pem
+*.key
+*.crt
+
+# Local v0.3.0 engineering management files (kept local, excluded from Git)
+/TASKLIST_V030.md
+/IMPLEMENTATION_PLAN_V030.md
+/CORRECTNESS_AUDIT_V030.md
+/RISK_REGISTER_V030.md
+/EVIDENCE_REGISTER_V030.md

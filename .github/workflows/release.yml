@@ -10,25 +10,40 @@ permissions:
 
 jobs:
   package:
-    name: Build Release Archive
+    name: Verify & Package QuorumDB Release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.100.1"
+          components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace --all-features --locked
       - run: cargo build --release --workspace --locked
-      - name: Package binary and checksums
+      - run: python3 scripts/test_python_sdk_cluster.py
+      - run: python3 scripts/test_live_control_plane.py
+      - name: Assemble reproducible release package and SHA-256
         run: |
-          mkdir -p dist/bin dist/sdk/python/quorumdb dist/docs
+          mkdir -p dist/bin dist/sdk/python/quorumdb dist/infra/observability dist/scripts dist/docs dist/artifacts
           cp target/release/quorum target/release/quorum-bench target/release/quorum-server target/release/quorum-sim dist/bin/
           cp sdk/python/quorumdb/__init__.py dist/sdk/python/quorumdb/
+          cp infra/Dockerfile infra/docker-compose.yml infra/docker-compose.dev.yml infra/.env.example dist/infra/
+          cp infra/observability/* dist/infra/observability/
+          cp scripts/gen_dev_certs.py scripts/serve_ui.py dist/scripts/
           cp README.md LICENSE CHANGELOG.md dist/
-          cp docs/release-report.md dist/docs/
-          tar -czf "quorumdb-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" -C dist .
+          cp docs/*.md dist/docs/
+          for sub in manifests persistence consensus snapshots security benchmarks fault_campaigns correctness deployment release; do
+            if [ -d "artifacts/$sub" ]; then
+              mkdir -p "dist/artifacts/$sub"
+              cp artifacts/$sub/*.json "dist/artifacts/$sub/" 2>/dev/null || true
+            fi
+          done
+          tar --sort=name --mtime="@0" --owner=0 --group=0 --numeric-owner -czf "quorumdb-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" -C dist .
           sha256sum "quorumdb-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" > "quorumdb-${GITHUB_REF_NAME}-linux-x86_64.tar.gz.sha256"
+          sha256sum -c "quorumdb-${GITHUB_REF_NAME}-linux-x86_64.tar.gz.sha256"
       - uses: softprops/action-gh-release@v2
         with:
           files: |

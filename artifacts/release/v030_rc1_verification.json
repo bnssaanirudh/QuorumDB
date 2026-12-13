@@ -1,0 +1,157 @@
+{
+  "schema": "quorumdb.v030.release_verification",
+  "generated_at": "2026-12-13T10:46:15.638274+00:00",
+  "meta": {
+    "base_git_commit": "bf2462cf6e4099cd601520dc89654704571ad04d",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "os": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+    "cpu_cores": 12
+  },
+  "archive": "artifacts/quorumdb-v0.3.0-rc1-linux-x86_64.tar.gz",
+  "archive_sha256": "b51d77846ff926273223fe9cc86cc720e661d03bd73a9c7ee01394bb19088b42",
+  "archive_bytes": 4700915,
+  "all_steps_passed": true,
+  "failed_steps": [],
+  "steps": [
+    {
+      "step": "fmt",
+      "command": "cargo fmt --all -- --check",
+      "start_ts": "2026-12-13T10:44:08.976813+00:00",
+      "end_ts": "2026-12-13T10:44:09.166369+00:00",
+      "duration_sec": 0.19,
+      "exit_code": 0,
+      "tests_passed": 0,
+      "tests_failed": 0
+    },
+    {
+      "step": "clippy",
+      "command": "cargo clippy --workspace --all-targets --all-features -- -D warnings",
+      "start_ts": "2026-12-13T10:44:09.166517+00:00",
+      "end_ts": "2026-12-13T10:44:11.021201+00:00",
+      "duration_sec": 1.855,
+      "exit_code": 0,
+      "tests_passed": 0,
+      "tests_failed": 0
+    },
+    {
+      "step": "m4_raft_persistence",
+      "command": "cargo test -p quorum-core --test m4_raft_persistence --locked -- --nocapture",
+      "start_ts": "2026-12-13T10:44:11.021233+00:00",
+      "end_ts": "2026-12-13T10:44:14.067103+00:00",
+      "duration_sec": 3.046,
+      "exit_code": 0,
+      "tests_passed": 10,
+      "tests_failed": 0
+    },
+    {
+      "step": "b06_snapshots",
+      "command": "cargo test -p quorum-server --test b06_snapshots_and_recovery --locked",
+      "start_ts": "2026-12-13T10:44:14.067147+00:00",
+      "end_ts": "2026-12-13T10:44:18.011908+00:00",
+      "duration_sec": 3.945,
+      "exit_code": 0,
+      "tests_passed": 3,
+      "tests_failed": 0
+    },
+    {
+      "step": "c03_d03_recovery_export",
+      "command": "cargo test -p quorum-server --test c03_d03_recovery_and_export --locked",
+      "start_ts": "2026-12-13T10:44:18.012253+00:00",
+      "end_ts": "2026-12-13T10:44:36.781012+00:00",
+      "duration_sec": 18.769,
+      "exit_code": 0,
+      "tests_passed": 2,
+      "tests_failed": 0
+    },
+    {
+      "step": "e03_linearizability",
+      "command": "cargo test -p quorum-server --test e03_linearizability_history --locked",
+      "start_ts": "2026-12-13T10:44:36.781413+00:00",
+      "end_ts": "2026-12-13T10:44:38.026490+00:00",
+      "duration_sec": 1.245,
+      "exit_code": 0,
+      "tests_passed": 1,
+      "tests_failed": 0
+    },
+    {
+      "step": "f04_membership",
+      "command": "cargo test -p quorum-server --test f04_static_membership --locked",
+      "start_ts": "2026-12-13T10:44:38.026527+00:00",
+      "end_ts": "2026-12-13T10:44:42.234076+00:00",
+      "duration_sec": 4.208,
+      "exit_code": 0,
+      "tests_passed": 2,
+      "tests_failed": 0
+    },
+    {
+      "step": "g05_tls_rbac",
+      "command": "cargo test -p quorum-server --test g05_tls_and_rbac --locked",
+      "start_ts": "2026-12-13T10:44:42.234127+00:00",
+      "end_ts": "2026-12-13T10:44:44.186964+00:00",
+      "duration_sec": 1.953,
+      "exit_code": 0,
+      "tests_passed": 1,
+      "tests_failed": 0
+    },
+    {
+      "step": "sim_mutants",
+      "command": "cargo test -p quorum-sim --locked",
+      "start_ts": "2026-12-13T10:44:44.187004+00:00",
+      "end_ts": "2026-12-13T10:44:45.483656+00:00",
+      "duration_sec": 1.297,
+      "exit_code": 0,
+      "tests_passed": 4,
+      "tests_failed": 0
+    },
+    {
+      "step": "full_workspace_test",
+      "command": "cargo test --workspace --all-features --locked",
+      "start_ts": "2026-12-13T10:44:45.483697+00:00",
+      "end_ts": "2026-12-13T10:45:55.930517+00:00",
+      "duration_sec": 70.447,
+      "exit_code": 0,
+      "tests_passed": 50,
+      "tests_failed": 0
+    },
+    {
+      "step": "release_build",
+      "command": "cargo build --release --workspace --locked",
+      "start_ts": "2026-12-13T10:45:55.930804+00:00",
+      "end_ts": "2026-12-13T10:46:11.174275+00:00",
+      "duration_sec": 15.243,
+      "exit_code": 0,
+      "tests_passed": 0,
+      "tests_failed": 0
+    },
+    {
+      "step": "python_sdk_tls_e2e",
+      "command": "python3 scripts/test_python_sdk_cluster.py",
+      "start_ts": "2026-12-13T10:46:11.174334+00:00",
+      "end_ts": "2026-12-13T10:46:13.425986+00:00",
+      "duration_sec": 2.252,
+      "exit_code": 0,
+      "tests_passed": 0,
+      "tests_failed": 0
+    },
+    {
+      "step": "live_control_plane_e2e",
+      "command": "python3 scripts/test_live_control_plane.py",
+      "start_ts": "2026-12-13T10:46:13.426022+00:00",
+      "end_ts": "2026-12-13T10:46:14.259296+00:00",
+      "duration_sec": 0.833,
+      "exit_code": 0,
+      "tests_passed": 0,
+      "tests_failed": 0
+    },
+    {
+      "step": "gen_dev_certs_smoke",
+      "command": "bash -lc python3 scripts/gen_dev_certs.py --out-dir /tmp/v030-cert-smoke --env-out /tmp/v030-env-smoke --nodes 5 && rm -rf /tmp/v030-cert-smoke /tmp/v030-env-smoke",
+      "start_ts": "2026-12-13T10:46:14.259385+00:00",
+      "end_ts": "2026-12-13T10:46:14.413529+00:00",
+      "duration_sec": 0.154,
+      "exit_code": 0,
+      "tests_passed": 0,
+      "tests_failed": 0
+    }
+  ]
+}

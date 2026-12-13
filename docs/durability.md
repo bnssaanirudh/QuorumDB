@@ -1,48 +1,21 @@
-# QuorumDB Phase 1 Durability & Crash-Ordering Model
+# QuorumDB Durability Contract (v0.3.0)
 
-## Platform Assumptions
-- Target durability reference platform: **Linux filesystem** with POSIX `fsync(2)` (`File::sync_all`) and atomic same-filesystem `rename(2)` semantics.
-- Single local process owns the directory via exclusive advisory `LOCK`.
-- **Not claimed:** Protection against lying disk controllers, silent storage media bitrot beyond detection, network filesystems (NFS/SMB), or unverified Windows power-loss semantics. Process `SIGKILL` tests validate crash-recovery ordering, not physical power-loss hardware behavior.
+This specification defines what QuorumDB makes durable across process crashes (`SIGKILL`) and node restarts, and where durability boundaries stop.
 
-## Write & Poisoning Semantics
-1. Validate key (`1..=4096 B`) and value (`<= 1 MiB`) bounds.
-2. Serialize WAL frame and write to `wal-<gen>.log`.
-3. Call `sync_all()` on the WAL file (and sync parent directory upon new WAL file creation).
-4. **Only after `sync_all()` succeeds**, apply `(key, seq, value/tombstone)` to the in-memory `MemTable` and acknowledge `Ok(())`.
-5. If write or `sync_all()` fails, mark `Engine` **poisoned**, reject all further mutations with `EngineError::Poisoned`, and require `Engine::open()` recovery.
+## Durable Write Paths
 
-## Flush, WAL Rotation & Manifest Crash Ordering
+| Component | File Format | Flush/Sync Ordering | Recovery Behavior |
+|---|---|---|---|
+| **Single-Node LSM WAL** | `QWAL` v1 | `BufWriter::flush()` + `File::sync_all()` **before** MemTable mutation or client ack | Clean EOF truncation of incomplete final frame (`truncated_tail_bytes`); interior CRC mismatch fails closed. |
+| **SSTable & Engine Manifest** | `QSST` v1 + `QMAN` v1 | Write `sst-*.sst` -> `sync_all()` -> temp `MANIFEST` -> `sync_all()` -> atomic `rename()` -> `sync_dir()` | Missing referenced SSTable or corrupted index/footer fails closed. Unreferenced temp files ignored. |
+| **Raft Hard State** | `QRHS` v1 (`raft_hard_state.bin`) | Temp write -> `sync_all()` -> `rename()` -> `sync_dir()` **strictly before** emitting `RequestVoteResp(granted=true)` or acknowledging `AppendEntriesResp` | Guarantees at most one vote per term across crashes. |
+| **Segmented Raft Log** | `QRSD` + `QRLG` v1 + `QRRM` v1 | Entries appended + `sync_all()` before leader advances `match_index` or follower acknowledges; conflict truncation uses replacement segment + atomic `QRRM` swap | Torn final `QRLG` frame safely trimmed on startup; interior corruption fails closed. |
+| **Raft Snapshots** | `QSNP` v1 + `QRRM` v1 | Temp `.qsnap` streamed + `sync_all()` -> atomic rename -> `QRRM` manifest updated **strictly before** reclaiming covered `QRLG` segments | Interrupted snapshot transfer/creation leaves prior snapshot and retained segments intact. |
+| **Applied Index & Request Outcomes** | `s:applied_raft` + `o:<req_id>` | Committed inside **one single `QWAL` `Batch` record** together with user key mutations + `sync_all()` | Eliminates skipped or double-applied entries across full-cluster restarts and snapshot installs. |
 
-```mermaid
-sequenceDiagram
-  participant E as Engine (Locked)
-  participant W as WAL (gen N -> N+1)
-  participant S as SSTable (tmp -> sst-id)
-  participant M as MANIFEST (tmp -> MANIFEST)
-  participant D as Parent Dir
+## Failure Model & Explicit Assumptions
 
-  E->>S: Write tmp.sst + validate + sync_all()
-  E->>S: rename(tmp.sst, sst-id.sst)
-  E->>D: sync_all() on directory
-  E->>W: Create wal-(N+1).log + sync_all() + dir sync
-  Note over E,W: Old wal-N.log retained until MANIFEST is durable
-  E->>M: Write tmp.manifest (checkpoint_seq, wal=N+1, sstables) + sync_all()
-  E->>M: rename(tmp.manifest, MANIFEST)
-  E->>D: sync_all() on directory
-  Note over E,M: Crash before rename = old MANIFEST + wal-N intact
-  Note over E,M: Crash after rename = new MANIFEST + sst-id + wal-(N+1) intact
-  E->>W: Safely unlink covered wal-N.log / retired SSTables
-```
-
-## Phase 1 Test Matrix (`M0`–`M5`)
-
-| Gate | Suite / Scenario | Verification Target |
-|---|---|---|
-| `M0` | `m0_compile_smoke` | Workspace build, API bounds, explicit `NotImplemented` |
-| `M1` | WAL unit & boundary tests | Every byte tail truncation, interior bit-flip, bad magic/version, lock conflict, injectable short-write/sync failure |
-| `M1` | Process kill + reference map | `BTreeMap` oracle parity across `SIGKILL` restarts |
-| `M2` | SSTable & flush crash matrix | Overlapping tables, tombstones, range scans, corrupt index/missing table, crash at every sync/rename step |
-| `M3` | Compaction & crash lab | Manual full compaction, failpoints, `>= 1,000` seeded random histories + `>= 10` subprocess kills per crash boundary |
-| `M4` | CLI & real-data verification | `quorum` CLI commands, SEC EDGAR (`<= 1,000` metadata records), bounded Twitter cache-trace replay |
-| `M5` | Benchmarks & clean-clone CI | Same-hardware benchmark suite, RocksDB adapter (if available), dependency audit, tagged release archive |
+- Assumes storage hardware and OS kernel honor POSIX `fsync()` (`sync_all()`) and directory rename atomicity once reported without error.
+- Does **not** repair silently damaged storage blocks in interior records or SSTables—QuorumDB intentionally **fails closed** with `EngineError::Corruption`.
+- Any short write or sync error poisons the open `Engine` handle immediately, halting further mutations until crash recovery.
+- Raft majority durability assumes at most $\lfloor (N - 1)/2 \rfloor$ simultaneous node failures in an $N$-node static cluster ($N \in \{1, 3, 5\}$).

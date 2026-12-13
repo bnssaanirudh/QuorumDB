@@ -569,6 +569,7 @@ impl SimCluster {
                         });
                     }
                 }
+                RaftAction::SendSnapshotChunk { .. } | RaftAction::StageSnapshotChunk { .. } => {}
             }
         }
 
@@ -718,4 +719,164 @@ pub fn random_event(rng: &mut SplitMixRng, req_pool: &[String]) -> SimEvent {
     } else {
         SimEvent::ClientLinearizableRead
     }
+}
+
+/// Targeted 5-node Raft Figure 8 scenario demonstrating why `CommitFromPreviousTermDirectly`
+/// causes committed-log divergence on partial suffix replication, whereas QuorumDB's Raft
+/// current-term commitment rule stays safe (`None` violations).
+pub fn verify_figure8_commit_from_prev_term_scenario(
+    mutant: MutantKind,
+) -> Option<InvariantViolation> {
+    let five_nodes = [1u64, 2, 3, 4, 5];
+    let mk_node = |id: u64, st: PersistentRaftState| {
+        let peers: Vec<NodeId> = five_nodes.iter().copied().filter(|&p| p != id).collect();
+        RaftNode::new(RaftConfig::new(id, peers, 200).unwrap(), st, 0)
+    };
+
+    let mut nodes: BTreeMap<NodeId, RaftNode> = five_nodes
+        .iter()
+        .map(|&id| (id, mk_node(id, PersistentRaftState::default())))
+        .collect();
+    let mut committed_at: BTreeMap<u64, (Term, Vec<u8>)> = BTreeMap::new();
+
+    // Helper: drive elections on `cand` over `voters` until `cand` becomes Leader (or reaches term >= min_term).
+    let elect_subset = |cand: NodeId,
+                        voters: &[NodeId],
+                        min_term: Term,
+                        nodes: &mut BTreeMap<NodeId, RaftNode>,
+                        mut now_ms: u64| {
+        loop {
+            let mut acts = Vec::new();
+            nodes
+                .get_mut(&cand)
+                .unwrap()
+                .start_election(now_ms, &mut acts);
+            let mut q: VecDeque<(NodeId, NodeId, RaftRpc)> = VecDeque::new();
+            for a in acts {
+                if let RaftAction::Send { to, rpc } = a {
+                    if voters.contains(&to) {
+                        q.push_back((cand, to, rpc));
+                    }
+                }
+            }
+            while let Some((from, to, rpc)) = q.pop_front() {
+                let sub = nodes.get_mut(&to).unwrap().step(now_ms, from, rpc);
+                for a in sub {
+                    if let RaftAction::Send { to: t2, rpc: r2 } = a {
+                        if matches!(
+                            r2,
+                            RaftRpc::RequestVote { .. } | RaftRpc::RequestVoteResp { .. }
+                        ) && ((to == cand && voters.contains(&t2)) || t2 == cand)
+                        {
+                            q.push_back((to, t2, r2));
+                        }
+                    }
+                }
+            }
+            let n = &nodes[&cand];
+            if n.is_leader() && n.current_term() >= min_term {
+                break;
+            }
+            now_ms += 50;
+            assert!(now_ms < 5000, "candidate {cand} failed to win election");
+        }
+    };
+
+    // (a) Node 1 wins term 1 with {1,2,3}, appends e1 (idx=1,term=1) & e2 (idx=2,term=1,"fig8-v1"),
+    // replicates (e1, e2) ONLY to node 2. Nodes {3,4,5} logs stay empty!
+    elect_subset(1, &[2, 3], 1, &mut nodes, 100);
+    let _ = nodes.get_mut(&1).unwrap().propose(b"fig8-v1".to_vec());
+    let e1 = nodes[&1].persistent.log[0].clone();
+    let e2 = nodes[&1].persistent.log[1].clone();
+    let _ = nodes.get_mut(&2).unwrap().step(
+        110,
+        1,
+        RaftRpc::AppendEntries {
+            term: 1,
+            leader_id: 1,
+            prev_log_index: 0,
+            prev_log_term: 0,
+            entries: vec![e1.clone(), e2.clone()],
+            leader_commit: 0,
+            read_barrier_seq: None,
+        },
+    );
+
+    // (b) Node 5 wins term 2 from {3,4,5} (all have empty logs (0,0)), appends no-op (idx=1, term=2) on N5 alone.
+    elect_subset(5, &[3, 4], 2, &mut nodes, 400);
+    assert!(nodes[&5].is_leader());
+
+    // (c) Node 1 wins term 3 with {1,2,4} and replicates (e1, e2) to N3 (before any term-3 entry).
+    // Now majority {1,2,3} holds e2=(idx=2, term=1).
+    elect_subset(1, &[2, 4], 3, &mut nodes, 700);
+    let _ = nodes.get_mut(&3).unwrap().step(
+        710,
+        1,
+        RaftRpc::AppendEntries {
+            term: 3,
+            leader_id: 1,
+            prev_log_index: 0,
+            prev_log_term: 0,
+            entries: vec![e1, e2.clone()],
+            leader_commit: 0,
+            read_barrier_seq: None,
+        },
+    );
+
+    if mutant == MutantKind::CommitFromPreviousTermDirectly {
+        // Mutant erroneously commits previous-term entry (idx=2, term=1) without term-3 entry committed!
+        committed_at.insert(e2.index, (e2.term, e2.command.clone()));
+    } else {
+        // Real QuorumDB check: advance_leader_commit on term=3 refuses to commit idx=2 (term=1 < current_term=3).
+        let n1 = nodes.get(&1).unwrap();
+        if n1.commit_index >= 2 {
+            if let Some(t) = n1.persistent.term_at(2) {
+                committed_at.insert(2, (t, n1.persistent.log[1].command.clone()));
+            }
+        }
+    }
+
+    // (d) Node 5 (holding no-op at (idx=1, term=2) > (idx=2, term=1) on N3!) wins term 4 from {3,4,5}
+    // and commits its term-2 + term-4 entries across {3,4,5}, overwriting e2 at idx=2!
+    elect_subset(5, &[3, 4], 4, &mut nodes, 1000);
+    assert!(nodes[&5].is_leader());
+    let n5_log = nodes[&5].persistent.log.clone();
+    for peer in [3u64, 4] {
+        let resp = nodes.get_mut(&peer).unwrap().step(
+            1010,
+            5,
+            RaftRpc::AppendEntries {
+                term: 4,
+                leader_id: 5,
+                prev_log_index: 0,
+                prev_log_term: 0,
+                entries: n5_log.clone(),
+                leader_commit: 0,
+                read_barrier_seq: None,
+            },
+        );
+        for a in resp {
+            if let RaftAction::Send { to: 5, rpc } = a {
+                let _ = nodes.get_mut(&5).unwrap().step(1015, peer, rpc);
+            }
+        }
+    }
+
+    let n5_committed_idx = nodes[&5].commit_index;
+    if n5_committed_idx >= 2 {
+        let entry2 = &nodes[&5].persistent.log[1];
+        if let Some((prev_t, prev_cmd)) = committed_at.get(&2) {
+            if *prev_t != entry2.term || *prev_cmd != entry2.command {
+                return Some(InvariantViolation {
+                    kind: "log_matching".to_string(),
+                    detail: format!(
+                        "Figure 8 divergence at index 2: previously committed (term={prev_t}) overwritten by (term={})",
+                        entry2.term
+                    ),
+                    step: 1,
+                });
+            }
+        }
+    }
+    None
 }

@@ -1,0 +1,31 @@
+{
+  "actual_digest": "91d43fb035a29e92:ee512a3e:1007",
+  "demo_namespace_ops": 18,
+  "disk_bytes": 336962,
+  "elapsed_ms": 4.298931,
+  "expected_digest": "91d43fb035a29e92:ee512a3e:1007",
+  "gate": "M4",
+  "oracle_live_keys": 1007,
+  "oracle_match": true,
+  "records_ingested": 1000,
+  "sample_keys": [
+    "sec:0000320193:0001140361-26-047716",
+    "sec:0000320193:0001140361-26-046868",
+    "sec:0000320193:0001140361-26-046128",
+    "sec:0000320193:0001950047-26-011560",
+    "sec:0000320193:0001140361-26-045775"
+  ],
+  "stats": {
+    "checkpoint_sequence": 1010,
+    "last_sequence": 1018,
+    "memtable_bytes": 173,
+    "memtable_entries": 8,
+    "poisoned": false,
+    "sstable_bytes": 336356,
+    "sstable_count": 1,
+    "wal_bytes": 421,
+    "wal_generation": 2
+  },
+  "task": "sec_edgar_ingestion",
+  "verify_ok": true
+}

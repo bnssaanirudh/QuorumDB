@@ -80,6 +80,7 @@ fn three_node_cluster_failover_idempotent_retry_and_snapshot_restore() {
             election_timeout_ms: 150 + id * 60,
             retention_window_ms: 60_000,
             auth_token: Some("secret-ns-token".to_string()),
+            ..Default::default()
         })
         .unwrap();
         nodes.insert(id, h);
@@ -206,6 +207,7 @@ fn three_node_cluster_failover_idempotent_retry_and_snapshot_restore() {
         election_timeout_ms: 200,
         retention_window_ms: 60_000,
         auth_token: Some("secret-ns-token".to_string()),
+        ..Default::default()
     })
     .unwrap();
 
@@ -222,6 +224,7 @@ fn three_node_cluster_failover_idempotent_retry_and_snapshot_restore() {
         WireResponse::Simple { ok: true, .. }
     ));
 
+    let _ = wait_for_leader(&[restore_addr], Some("secret-ns-token"));
     let verify_snap = rpc(
         restore_addr,
         &WireRequest::SnapshotExport {

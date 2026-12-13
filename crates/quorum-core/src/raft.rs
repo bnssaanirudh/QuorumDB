@@ -15,6 +15,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{EngineError, Result};
+use crate::raft_storage::snapshot::SnapshotMeta;
+use crate::raft_storage::RaftLogStore;
 use crate::types::SequenceNumber;
 use crate::wal::sync_dir;
 
@@ -26,6 +28,8 @@ pub const FIXED_CLUSTER_NODES: [NodeId; 3] = [1, 2, 3];
 pub const RAFT_STATE_FILE: &str = "raft_state.json";
 const RAFT_MAGIC: [u8; 4] = *b"QRFT";
 pub const MAX_RAFT_STATE_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_APPEND_ENTRIES_PER_RPC: usize = 256;
+pub const MAX_APPEND_BATCH_BYTES: usize = 2 * 1024 * 1024;
 
 pub const fn majority_quorum(cluster_size: usize) -> usize {
     (cluster_size / 2) + 1
@@ -168,6 +172,124 @@ impl PersistentRaftState {
     }
 }
 
+impl RaftLogStore for PersistentRaftState {
+    fn current_term(&self) -> Term {
+        self.current_term
+    }
+
+    fn voted_for(&self) -> Option<NodeId> {
+        self.voted_for
+    }
+
+    fn set_hard_state(&mut self, current_term: Term, voted_for: Option<NodeId>) -> Result<()> {
+        self.current_term = current_term;
+        self.voted_for = voted_for;
+        Ok(())
+    }
+
+    fn first_index(&self) -> LogIndex {
+        self.log.first().map_or(1, |e| e.index)
+    }
+
+    fn last_log_index(&self) -> LogIndex {
+        self.log.last().map_or(0, |e| e.index)
+    }
+
+    fn last_log_term(&self) -> Term {
+        self.log.last().map_or(0, |e| e.term)
+    }
+
+    fn term_at(&self, index: LogIndex) -> Option<Term> {
+        PersistentRaftState::term_at(self, index)
+    }
+
+    fn snapshot_meta(&self) -> Option<&SnapshotMeta> {
+        None
+    }
+
+    fn read_entry(&mut self, index: LogIndex) -> Result<Option<RaftLogEntry>> {
+        if index == 0 {
+            return Ok(None);
+        }
+        Ok(self
+            .log
+            .get(usize::try_from(index - 1).ok().unwrap_or(usize::MAX))
+            .cloned())
+    }
+
+    fn read_range(
+        &mut self,
+        start_index: LogIndex,
+        max_entries: usize,
+        max_bytes: usize,
+    ) -> Result<Vec<RaftLogEntry>> {
+        if start_index == 0 || max_entries == 0 {
+            return Ok(Vec::new());
+        }
+        let start = (start_index - 1) as usize;
+        if start >= self.log.len() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        let mut acc = 0usize;
+        for entry in &self.log[start..] {
+            if out.len() >= max_entries {
+                break;
+            }
+            let wire = 32 + entry.command.len();
+            if !out.is_empty() && acc.saturating_add(wire) > max_bytes {
+                break;
+            }
+            acc = acc.saturating_add(wire);
+            out.push(entry.clone());
+        }
+        Ok(out)
+    }
+
+    fn append_entries(&mut self, entries: &[RaftLogEntry]) -> Result<()> {
+        for entry in entries {
+            let expected = self.last_log_index() + 1;
+            if entry.index != expected {
+                return Err(EngineError::InvalidInput(format!(
+                    "non-contiguous append index {}, expected {expected}",
+                    entry.index
+                )));
+            }
+            self.log.push(entry.clone());
+        }
+        Ok(())
+    }
+
+    fn truncate_from(&mut self, conflict_index: LogIndex) -> Result<()> {
+        if conflict_index == 0 {
+            return Err(EngineError::InvalidInput(
+                "cannot truncate from index 0".to_string(),
+            ));
+        }
+        let idx_zero = (conflict_index - 1) as usize;
+        if idx_zero < self.log.len() {
+            self.log.truncate(idx_zero);
+        }
+        Ok(())
+    }
+
+    fn compact_to(&mut self, _snapshot: SnapshotMeta) -> Result<usize> {
+        Err(EngineError::NotImplemented(
+            "compaction requires SegmentedRaftStore",
+        ))
+    }
+
+    fn install_snapshot_anchor(&mut self, _snapshot: SnapshotMeta) -> Result<()> {
+        Err(EngineError::NotImplemented(
+            "snapshot anchor requires SegmentedRaftStore",
+        ))
+    }
+
+    fn sync(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RaftRpc {
     RequestVote {
@@ -197,6 +319,23 @@ pub enum RaftRpc {
         match_index: LogIndex,
         read_barrier_seq: Option<u64>,
     },
+    InstallSnapshot {
+        term: Term,
+        leader_id: NodeId,
+        meta: SnapshotMeta,
+        offset: u64,
+        data: Vec<u8>,
+        done: bool,
+    },
+    InstallSnapshotResp {
+        term: Term,
+        follower_id: NodeId,
+        snapshot_id: String,
+        last_included_index: LogIndex,
+        accepted: bool,
+        next_offset: u64,
+        installed: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -205,6 +344,22 @@ pub enum RaftAction {
     Send {
         to: NodeId,
         rpc: RaftRpc,
+    },
+    /// Leader should read bounded chunk at `offset` from local `meta.file_name` and transmit `InstallSnapshot`.
+    SendSnapshotChunk {
+        to: NodeId,
+        term: Term,
+        meta: SnapshotMeta,
+        offset: u64,
+    },
+    /// Follower should stage & verify incoming `InstallSnapshot` chunk, then install atomically if `done`.
+    StageSnapshotChunk {
+        leader_id: NodeId,
+        term: Term,
+        meta: SnapshotMeta,
+        offset: u64,
+        data: Vec<u8>,
+        done: bool,
     },
     ApplyCommitted(Vec<RaftLogEntry>),
     /// Emitted once a quorum heartbeat confirms linearizable read visibility at `read_index`.
@@ -223,6 +378,39 @@ pub struct RaftConfig {
 }
 
 impl RaftConfig {
+    /// Construct and validate a static Raft cluster configuration (`1`, `3`, `5`, ... nodes).
+    pub fn new(node_id: NodeId, mut peers: Vec<NodeId>, election_timeout_ms: u64) -> Result<Self> {
+        if node_id == 0 {
+            return Err(EngineError::InvalidInput(
+                "raft node_id must be >= 1".to_string(),
+            ));
+        }
+        if election_timeout_ms < 20 {
+            return Err(EngineError::InvalidInput(
+                "election_timeout_ms must be >= 20".to_string(),
+            ));
+        }
+        peers.sort_unstable();
+        let before = peers.len();
+        peers.dedup();
+        if peers.len() != before {
+            return Err(EngineError::InvalidInput(
+                "duplicate peer ID in RaftConfig".to_string(),
+            ));
+        }
+        if peers.contains(&node_id) {
+            return Err(EngineError::InvalidInput(format!(
+                "peers list must not contain self node_id {node_id}"
+            )));
+        }
+        Ok(Self {
+            node_id,
+            peers,
+            election_timeout_ms,
+            heartbeat_interval_ms: (election_timeout_ms / 3).max(20),
+        })
+    }
+
     pub fn three_node(node_id: NodeId, election_timeout_ms: u64) -> Self {
         let peers = FIXED_CLUSTER_NODES
             .iter()
@@ -248,9 +436,9 @@ struct PendingReadBarrier {
 
 /// Deterministic Raft node state machine decoupled from transport & threads.
 #[derive(Debug, Clone)]
-pub struct RaftNode {
+pub struct RaftNode<S: RaftLogStore = PersistentRaftState> {
     pub cfg: RaftConfig,
-    pub persistent: PersistentRaftState,
+    pub persistent: S,
     pub role: Role,
     pub leader_hint: Option<NodeId>,
     pub commit_index: LogIndex,
@@ -265,10 +453,11 @@ pub struct RaftNode {
     /// Tracks whether this leader has committed at least one entry in `current_term`
     /// before serving linearizable ReadIndex barriers.
     committed_in_current_term: bool,
+    storage_error: Option<String>,
 }
 
-impl RaftNode {
-    pub fn new(cfg: RaftConfig, persistent: PersistentRaftState, now_ms: u64) -> Self {
+impl<S: RaftLogStore> RaftNode<S> {
+    pub fn new(cfg: RaftConfig, persistent: S, now_ms: u64) -> Self {
         Self {
             cfg,
             persistent,
@@ -284,7 +473,83 @@ impl RaftNode {
             next_read_barrier_seq: 1,
             pending_reads: BTreeMap::new(),
             committed_in_current_term: false,
+            storage_error: None,
         }
+    }
+
+    /// Initialize node on restart with previously persisted durable applied index.
+    pub fn with_applied_index(
+        cfg: RaftConfig,
+        persistent: S,
+        persisted_applied: LogIndex,
+        now_ms: u64,
+    ) -> Result<Self> {
+        let last_idx = persistent.last_log_index();
+        if persisted_applied > last_idx {
+            return Err(EngineError::Corruption {
+                file: "s:applied_raft".to_string(),
+                offset: 0,
+                detail: format!(
+                    "persisted applied_index {persisted_applied} exceeds Raft log last_index {last_idx}"
+                ),
+            });
+        }
+        if let Some(snap) = persistent.snapshot_meta() {
+            if persisted_applied < snap.last_included_index {
+                return Err(EngineError::Corruption {
+                    file: "s:applied_raft".to_string(),
+                    offset: 0,
+                    detail: format!(
+                        "persisted applied_index {persisted_applied} < snapshot last_included_index {}",
+                        snap.last_included_index
+                    ),
+                });
+            }
+        }
+        let mut node = Self::new(cfg, persistent, now_ms);
+        node.commit_index = persisted_applied;
+        node.last_applied = persisted_applied;
+        Ok(node)
+    }
+
+    /// Record a completed snapshot & reclaim covered Raft log segments.
+    pub fn compact_log_with_snapshot(&mut self, meta: SnapshotMeta) -> Result<usize> {
+        if meta.last_included_index > self.last_applied {
+            return Err(EngineError::InvalidInput(format!(
+                "cannot compact snapshot at {} ahead of last_applied {}",
+                meta.last_included_index, self.last_applied
+            )));
+        }
+        self.persistent.compact_to(meta)
+    }
+
+    /// Update Raft consensus state after follower finishes staging, verifying, and installing
+    /// a `QSNP` snapshot into the local state machine.
+    pub fn complete_snapshot_install(&mut self, meta: &SnapshotMeta) -> Result<()> {
+        if self.persistent.current_term() < meta.last_included_term {
+            self.persistent
+                .set_hard_state(meta.last_included_term, None)?;
+        }
+        self.persistent.install_snapshot_anchor(meta.clone())?;
+        if self.commit_index < meta.last_included_index {
+            self.commit_index = meta.last_included_index;
+        }
+        if self.last_applied < meta.last_included_index {
+            self.last_applied = meta.last_included_index;
+        }
+        Ok(())
+    }
+
+    pub fn current_term(&self) -> Term {
+        self.persistent.current_term()
+    }
+
+    pub fn voted_for(&self) -> Option<NodeId> {
+        self.persistent.voted_for()
+    }
+
+    pub fn storage_error(&self) -> Option<&str> {
+        self.storage_error.as_deref()
     }
 
     pub fn is_leader(&self) -> bool {
@@ -297,11 +562,24 @@ impl RaftNode {
 
     /// Advance logical timers; triggers election or leader heartbeats.
     pub fn tick(&mut self, now_ms: u64) -> Vec<RaftAction> {
+        match self.try_tick(now_ms) {
+            Ok(actions) => actions,
+            Err(e) => {
+                self.storage_error = Some(e.to_string());
+                Vec::new()
+            }
+        }
+    }
+
+    pub fn try_tick(&mut self, now_ms: u64) -> Result<Vec<RaftAction>> {
+        if let Some(ref err) = self.storage_error {
+            return Err(EngineError::Poisoned(err.clone()));
+        }
         let mut actions = Vec::new();
         match self.role {
             Role::Follower | Role::Candidate => {
                 if now_ms.saturating_sub(self.last_contact_ms) >= self.cfg.election_timeout_ms {
-                    self.start_election(now_ms, &mut actions);
+                    self.try_start_election(now_ms, &mut actions)?;
                 }
             }
             Role::Leader => {
@@ -310,22 +588,34 @@ impl RaftNode {
                     .retain(|_, b| now_ms.saturating_sub(b.created_at_ms) <= stale_window);
                 if now_ms.saturating_sub(self.last_heartbeat_ms) >= self.cfg.heartbeat_interval_ms {
                     self.last_heartbeat_ms = now_ms;
-                    self.broadcast_append_entries(None, &mut actions);
+                    self.broadcast_append_entries(None, &mut actions)?;
                 }
             }
         }
-        actions
+        Ok(actions)
     }
 
     /// Force an immediate election (used in tests/deterministic ticks).
     pub fn start_election(&mut self, now_ms: u64, actions: &mut Vec<RaftAction>) {
-        self.role = Role::Candidate;
-        self.persistent.current_term = self
+        if let Err(e) = self.try_start_election(now_ms, actions) {
+            actions.clear();
+            self.storage_error = Some(e.to_string());
+        }
+    }
+
+    pub fn try_start_election(&mut self, now_ms: u64, actions: &mut Vec<RaftAction>) -> Result<()> {
+        if let Some(ref err) = self.storage_error {
+            return Err(EngineError::Poisoned(err.clone()));
+        }
+        let next_term = self
             .persistent
-            .current_term
+            .current_term()
             .checked_add(1)
             .expect("raft term overflow");
-        self.persistent.voted_for = Some(self.cfg.node_id);
+        self.persistent
+            .set_hard_state(next_term, Some(self.cfg.node_id))?;
+
+        self.role = Role::Candidate;
         self.leader_hint = None;
         self.committed_in_current_term = false;
         self.pending_reads.clear();
@@ -336,7 +626,7 @@ impl RaftNode {
 
         let last_log_index = self.persistent.last_log_index();
         let last_log_term = self.persistent.last_log_term();
-        let term = self.persistent.current_term;
+        let term = self.persistent.current_term();
         for &peer in &self.cfg.peers {
             actions.push(RaftAction::Send {
                 to: peer,
@@ -348,22 +638,33 @@ impl RaftNode {
                 },
             });
         }
+        if self.votes_received.len() >= self.quorum_size() {
+            self.become_leader(now_ms, actions)?;
+        }
+        Ok(())
     }
 
     /// Propose a replicated command on the leader; returns assigned `LogIndex` or `NotLeader`.
     pub fn propose(&mut self, command: Vec<u8>) -> Result<(LogIndex, Vec<RaftAction>)> {
+        if let Some(ref err) = self.storage_error {
+            return Err(EngineError::Poisoned(err.clone()));
+        }
         if self.role != Role::Leader {
             return Err(EngineError::NotLeader(self.leader_hint));
         }
         let next_idx = self.persistent.last_log_index() + 1;
         let entry = RaftLogEntry {
             index: next_idx,
-            term: self.persistent.current_term,
+            term: self.persistent.current_term(),
             command,
         };
-        self.persistent.log.push(entry);
+        self.persistent.append_entries(&[entry])?;
         let mut actions = vec![RaftAction::PersistState];
-        self.broadcast_append_entries(None, &mut actions);
+        if self.quorum_size() == 1 {
+            self.advance_leader_commit(&mut actions)?;
+        } else {
+            self.broadcast_append_entries(None, &mut actions)?;
+        }
         Ok((next_idx, actions))
     }
 
@@ -372,6 +673,9 @@ impl RaftNode {
     /// Fails with `NotLeader` on followers/candidates, or `QuorumUnavailable` if the
     /// leader has not yet committed an entry (e.g., its leader no-op) in `current_term`.
     pub fn start_linearizable_read(&mut self) -> Result<(SequenceNumber, Vec<RaftAction>)> {
+        if let Some(ref err) = self.storage_error {
+            return Err(EngineError::Poisoned(err.clone()));
+        }
         if self.role != Role::Leader {
             return Err(EngineError::NotLeader(self.leader_hint));
         }
@@ -381,27 +685,53 @@ impl RaftNode {
 
         let seq = self.next_read_barrier_seq;
         self.next_read_barrier_seq += 1;
+        let read_index = self.commit_index;
+        let mut actions = Vec::new();
+        if self.quorum_size() == 1 && self.last_applied >= read_index {
+            actions.push(RaftAction::ReadBarrierReady {
+                read_id: seq,
+                read_index,
+            });
+            return Ok((seq, actions));
+        }
         let mut acks = HashSet::new();
         acks.insert(self.cfg.node_id);
         self.pending_reads.insert(
             seq,
             PendingReadBarrier {
-                read_index: self.commit_index,
-                term: self.persistent.current_term,
+                read_index,
+                term: self.persistent.current_term(),
                 created_at_ms: self.last_heartbeat_ms,
                 acks,
             },
         );
-        let mut actions = Vec::new();
-        self.broadcast_append_entries(Some(seq), &mut actions);
+        self.broadcast_append_entries(Some(seq), &mut actions)?;
         Ok((seq, actions))
     }
 
     /// Process an incoming Raft RPC from `from_peer`.
     pub fn step(&mut self, now_ms: u64, from_peer: NodeId, rpc: RaftRpc) -> Vec<RaftAction> {
+        match self.try_step(now_ms, from_peer, rpc) {
+            Ok(actions) => actions,
+            Err(e) => {
+                self.storage_error = Some(e.to_string());
+                Vec::new()
+            }
+        }
+    }
+
+    pub fn try_step(
+        &mut self,
+        now_ms: u64,
+        from_peer: NodeId,
+        rpc: RaftRpc,
+    ) -> Result<Vec<RaftAction>> {
+        if let Some(ref err) = self.storage_error {
+            return Err(EngineError::Poisoned(err.clone()));
+        }
         let mut actions = Vec::new();
         if !self.cfg.peers.contains(&from_peer) {
-            return actions;
+            return Ok(actions);
         }
         match rpc {
             RaftRpc::RequestVote {
@@ -411,30 +741,32 @@ impl RaftNode {
                 last_log_term,
             } => {
                 if !self.cfg.peers.contains(&candidate_id) {
-                    return actions;
+                    return Ok(actions);
                 }
-                if term > self.persistent.current_term {
-                    self.become_follower(term, None, &mut actions);
+                if term > self.persistent.current_term() {
+                    self.become_follower(term, None, &mut actions)?;
                 }
                 let up_to_date = (last_log_term, last_log_index)
                     >= (
                         self.persistent.last_log_term(),
                         self.persistent.last_log_index(),
                     );
-                let can_vote = term == self.persistent.current_term
-                    && (self.persistent.voted_for.is_none()
-                        || self.persistent.voted_for == Some(candidate_id))
+                let cur_term = self.persistent.current_term();
+                let cur_vote = self.persistent.voted_for();
+                let can_vote = term == cur_term
+                    && (cur_vote.is_none() || cur_vote == Some(candidate_id))
                     && up_to_date;
 
                 if can_vote {
-                    self.persistent.voted_for = Some(candidate_id);
+                    self.persistent
+                        .set_hard_state(cur_term, Some(candidate_id))?;
                     self.last_contact_ms = now_ms;
                     actions.push(RaftAction::PersistState);
                 }
                 actions.push(RaftAction::Send {
                     to: candidate_id,
                     rpc: RaftRpc::RequestVoteResp {
-                        term: self.persistent.current_term,
+                        term: self.persistent.current_term(),
                         voter_id: self.cfg.node_id,
                         vote_granted: can_vote,
                     },
@@ -447,19 +779,19 @@ impl RaftNode {
                 vote_granted,
             } => {
                 if !self.cfg.peers.contains(&voter_id) {
-                    return actions;
+                    return Ok(actions);
                 }
-                if term > self.persistent.current_term {
-                    self.become_follower(term, None, &mut actions);
-                    return actions;
+                if term > self.persistent.current_term() {
+                    self.become_follower(term, None, &mut actions)?;
+                    return Ok(actions);
                 }
                 if self.role == Role::Candidate
-                    && term == self.persistent.current_term
+                    && term == self.persistent.current_term()
                     && vote_granted
                 {
                     self.votes_received.insert(voter_id);
                     if self.votes_received.len() >= self.quorum_size() {
-                        self.become_leader(now_ms, &mut actions);
+                        self.become_leader(now_ms, &mut actions)?;
                     }
                 }
             }
@@ -474,24 +806,24 @@ impl RaftNode {
                 read_barrier_seq,
             } => {
                 if !self.cfg.peers.contains(&leader_id) {
-                    return actions;
+                    return Ok(actions);
                 }
-                if term < self.persistent.current_term {
+                if term < self.persistent.current_term() {
                     actions.push(RaftAction::Send {
                         to: leader_id,
                         rpc: RaftRpc::AppendEntriesResp {
-                            term: self.persistent.current_term,
+                            term: self.persistent.current_term(),
                             follower_id: self.cfg.node_id,
                             success: false,
                             match_index: 0,
                             read_barrier_seq,
                         },
                     });
-                    return actions;
+                    return Ok(actions);
                 }
 
-                if term > self.persistent.current_term || self.role != Role::Follower {
-                    self.become_follower(term, Some(leader_id), &mut actions);
+                if term > self.persistent.current_term() || self.role != Role::Follower {
+                    self.become_follower(term, Some(leader_id), &mut actions)?;
                 } else {
                     self.leader_hint = Some(leader_id);
                 }
@@ -502,14 +834,14 @@ impl RaftNode {
                     actions.push(RaftAction::Send {
                         to: leader_id,
                         rpc: RaftRpc::AppendEntriesResp {
-                            term: self.persistent.current_term,
+                            term: self.persistent.current_term(),
                             follower_id: self.cfg.node_id,
                             success: false,
                             match_index: 0,
                             read_barrier_seq,
                         },
                     });
-                    return actions;
+                    return Ok(actions);
                 }
 
                 // Validate contiguous indices starting at `prev_log_index + 1` and
@@ -525,17 +857,11 @@ impl RaftNode {
                         valid_entries = false;
                         break;
                     }
-                    if entry.index <= self.commit_index {
-                        if let Some(existing) = self.persistent.log.get((entry.index - 1) as usize)
-                        {
-                            if existing.term != entry.term {
-                                valid_entries = false;
-                                break;
-                            }
-                        } else {
-                            valid_entries = false;
-                            break;
-                        }
+                    if entry.index <= self.commit_index
+                        && self.persistent.term_at(entry.index) != Some(entry.term)
+                    {
+                        valid_entries = false;
+                        break;
                     }
                     expected_idx = exp.checked_add(1);
                 }
@@ -543,31 +869,41 @@ impl RaftNode {
                     actions.push(RaftAction::Send {
                         to: leader_id,
                         rpc: RaftRpc::AppendEntriesResp {
-                            term: self.persistent.current_term,
+                            term: self.persistent.current_term(),
                             follower_id: self.cfg.node_id,
                             success: false,
                             match_index: 0,
                             read_barrier_seq,
                         },
                     });
-                    return actions;
+                    return Ok(actions);
                 }
 
                 let last_new_entry_index = prev_log_index + entries.len() as u64;
-                let mut mutated = false;
-                for entry in entries {
-                    let idx_zero = (entry.index - 1) as usize;
-                    if let Some(existing) = self.persistent.log.get(idx_zero) {
-                        if existing.term != entry.term {
-                            // Truncate conflicting uncommitted suffix and append.
-                            self.persistent.log.truncate(idx_zero);
-                            self.persistent.log.push(entry);
-                            mutated = true;
+                let mut first_append_pos = entries.len();
+                let mut conflict_idx: Option<LogIndex> = None;
+                for (pos, entry) in entries.iter().enumerate() {
+                    if let Some(existing_term) = self.persistent.term_at(entry.index) {
+                        if existing_term != entry.term {
+                            conflict_idx = Some(entry.index);
+                            first_append_pos = pos;
+                            break;
                         }
                     } else {
-                        self.persistent.log.push(entry);
-                        mutated = true;
+                        first_append_pos = pos;
+                        break;
                     }
+                }
+
+                let mut mutated = false;
+                if let Some(c_idx) = conflict_idx {
+                    self.persistent.truncate_from(c_idx)?;
+                    mutated = true;
+                }
+                if first_append_pos < entries.len() {
+                    self.persistent
+                        .append_entries(&entries[first_append_pos..])?;
+                    mutated = true;
                 }
                 if mutated {
                     actions.push(RaftAction::PersistState);
@@ -577,13 +913,13 @@ impl RaftNode {
                     self.commit_index = leader_commit
                         .min(last_new_entry_index)
                         .min(self.persistent.last_log_index());
-                    self.emit_applies(&mut actions);
+                    self.emit_applies(&mut actions)?;
                 }
 
                 actions.push(RaftAction::Send {
                     to: leader_id,
                     rpc: RaftRpc::AppendEntriesResp {
-                        term: self.persistent.current_term,
+                        term: self.persistent.current_term(),
                         follower_id: self.cfg.node_id,
                         success: true,
                         match_index: last_new_entry_index,
@@ -600,14 +936,14 @@ impl RaftNode {
                 read_barrier_seq,
             } => {
                 if !self.cfg.peers.contains(&follower_id) {
-                    return actions;
+                    return Ok(actions);
                 }
-                if term > self.persistent.current_term {
-                    self.become_follower(term, None, &mut actions);
-                    return actions;
+                if term > self.persistent.current_term() {
+                    self.become_follower(term, None, &mut actions)?;
+                    return Ok(actions);
                 }
-                if self.role != Role::Leader || term != self.persistent.current_term {
-                    return actions;
+                if self.role != Role::Leader || term != self.persistent.current_term() {
+                    return Ok(actions);
                 }
 
                 if success {
@@ -616,11 +952,11 @@ impl RaftNode {
                         self.match_index.insert(follower_id, match_index);
                         self.next_index.insert(follower_id, match_index + 1);
                     }
-                    self.advance_leader_commit(&mut actions);
+                    self.advance_leader_commit(&mut actions)?;
 
                     if let Some(rseq) = read_barrier_seq {
                         let quorum = self.quorum_size();
-                        let cur_term = self.persistent.current_term;
+                        let cur_term = self.persistent.current_term();
                         let mut ready_idx = None;
                         if let Some(barrier) = self.pending_reads.get_mut(&rseq) {
                             if barrier.term == cur_term {
@@ -645,11 +981,116 @@ impl RaftNode {
                     if *ni > 1 {
                         *ni -= 1;
                     }
-                    self.send_append_to_peer(follower_id, None, &mut actions);
+                    self.send_append_to_peer(follower_id, None, &mut actions)?;
+                }
+            }
+
+            RaftRpc::InstallSnapshot {
+                term,
+                leader_id,
+                meta,
+                offset,
+                data,
+                done,
+            } => {
+                if !self.cfg.peers.contains(&leader_id) {
+                    return Ok(actions);
+                }
+                if term < self.persistent.current_term() {
+                    actions.push(RaftAction::Send {
+                        to: leader_id,
+                        rpc: RaftRpc::InstallSnapshotResp {
+                            term: self.persistent.current_term(),
+                            follower_id: self.cfg.node_id,
+                            snapshot_id: meta.snapshot_id,
+                            last_included_index: meta.last_included_index,
+                            accepted: false,
+                            next_offset: 0,
+                            installed: false,
+                        },
+                    });
+                    return Ok(actions);
+                }
+
+                if term > self.persistent.current_term() || self.role != Role::Follower {
+                    self.become_follower(term, Some(leader_id), &mut actions)?;
+                } else {
+                    self.leader_hint = Some(leader_id);
+                }
+                self.last_contact_ms = now_ms;
+
+                // Reject stale snapshots that do not advance past commit_index/last_applied.
+                if meta.last_included_index <= self.commit_index
+                    || meta.last_included_index <= self.last_applied
+                {
+                    actions.push(RaftAction::Send {
+                        to: leader_id,
+                        rpc: RaftRpc::InstallSnapshotResp {
+                            term: self.persistent.current_term(),
+                            follower_id: self.cfg.node_id,
+                            snapshot_id: meta.snapshot_id,
+                            last_included_index: meta.last_included_index,
+                            accepted: true,
+                            next_offset: meta.byte_len,
+                            installed: true,
+                        },
+                    });
+                    return Ok(actions);
+                }
+
+                actions.push(RaftAction::StageSnapshotChunk {
+                    leader_id,
+                    term: self.persistent.current_term(),
+                    meta,
+                    offset,
+                    data,
+                    done,
+                });
+            }
+
+            RaftRpc::InstallSnapshotResp {
+                term,
+                follower_id,
+                snapshot_id,
+                last_included_index,
+                accepted,
+                next_offset,
+                installed,
+            } => {
+                if !self.cfg.peers.contains(&follower_id) {
+                    return Ok(actions);
+                }
+                if term > self.persistent.current_term() {
+                    self.become_follower(term, None, &mut actions)?;
+                    return Ok(actions);
+                }
+                if self.role != Role::Leader || term != self.persistent.current_term() {
+                    return Ok(actions);
+                }
+
+                if installed {
+                    let cur_match = self.match_index.get(&follower_id).copied().unwrap_or(0);
+                    if last_included_index > cur_match {
+                        self.match_index.insert(follower_id, last_included_index);
+                        self.next_index.insert(follower_id, last_included_index + 1);
+                    }
+                    self.send_append_to_peer(follower_id, None, &mut actions)?;
+                } else if let Some(snap) = self.persistent.snapshot_meta().cloned() {
+                    if snap.snapshot_id == snapshot_id {
+                        let req_offset = if accepted { next_offset } else { 0 };
+                        if req_offset < snap.byte_len {
+                            actions.push(RaftAction::SendSnapshotChunk {
+                                to: follower_id,
+                                term: self.persistent.current_term(),
+                                meta: snap,
+                                offset: req_offset,
+                            });
+                        }
+                    }
                 }
             }
         }
-        actions
+        Ok(actions)
     }
 
     fn become_follower(
@@ -657,12 +1098,11 @@ impl RaftNode {
         term: Term,
         leader: Option<NodeId>,
         actions: &mut Vec<RaftAction>,
-    ) {
-        let higher_term = term > self.persistent.current_term;
+    ) -> Result<()> {
+        let higher_term = term > self.persistent.current_term();
         self.role = Role::Follower;
         if higher_term {
-            self.persistent.current_term = term;
-            self.persistent.voted_for = None;
+            self.persistent.set_hard_state(term, None)?;
         }
         self.leader_hint = leader;
         self.votes_received.clear();
@@ -671,9 +1111,10 @@ impl RaftNode {
         if higher_term {
             actions.push(RaftAction::PersistState);
         }
+        Ok(())
     }
 
-    fn become_leader(&mut self, now_ms: u64, actions: &mut Vec<RaftAction>) {
+    fn become_leader(&mut self, now_ms: u64, actions: &mut Vec<RaftAction>) -> Result<()> {
         self.role = Role::Leader;
         self.leader_hint = Some(self.cfg.node_id);
         self.last_heartbeat_ms = now_ms;
@@ -687,44 +1128,62 @@ impl RaftNode {
         }
 
         // Append empty no-op entry in current_term so ReadIndex & prior-term entries commit safely.
-        self.persistent.log.push(RaftLogEntry {
+        self.persistent.append_entries(&[RaftLogEntry {
             index: next_idx,
-            term: self.persistent.current_term,
+            term: self.persistent.current_term(),
             command: Vec::new(),
-        });
+        }])?;
         actions.push(RaftAction::PersistState);
-        self.broadcast_append_entries(None, actions);
+        if self.quorum_size() == 1 {
+            self.advance_leader_commit(actions)?;
+        } else {
+            self.broadcast_append_entries(None, actions)?;
+        }
+        Ok(())
     }
 
     fn broadcast_append_entries(
-        &self,
+        &mut self,
         read_barrier_seq: Option<u64>,
         actions: &mut Vec<RaftAction>,
-    ) {
-        for &peer in &self.cfg.peers {
-            self.send_append_to_peer(peer, read_barrier_seq, actions);
+    ) -> Result<()> {
+        let peers = self.cfg.peers.clone();
+        for peer in peers {
+            self.send_append_to_peer(peer, read_barrier_seq, actions)?;
         }
+        Ok(())
     }
 
     fn send_append_to_peer(
-        &self,
+        &mut self,
         peer: NodeId,
         read_barrier_seq: Option<u64>,
         actions: &mut Vec<RaftAction>,
-    ) {
+    ) -> Result<()> {
         let next_idx = self.next_index.get(&peer).copied().unwrap_or(1);
+        let first_retained = self.persistent.first_index();
+        if next_idx < first_retained {
+            if let Some(snap) = self.persistent.snapshot_meta().cloned() {
+                actions.push(RaftAction::SendSnapshotChunk {
+                    to: peer,
+                    term: self.persistent.current_term(),
+                    meta: snap,
+                    offset: 0,
+                });
+                return Ok(());
+            }
+        }
         let prev_log_index = next_idx.saturating_sub(1);
         let prev_log_term = self.persistent.term_at(prev_log_index).unwrap_or(0);
-        let start = (next_idx.saturating_sub(1)) as usize;
-        let entries = if start < self.persistent.log.len() {
-            self.persistent.log[start..].to_vec()
-        } else {
-            Vec::new()
-        };
+        let entries = self.persistent.read_range(
+            next_idx,
+            MAX_APPEND_ENTRIES_PER_RPC,
+            MAX_APPEND_BATCH_BYTES,
+        )?;
         actions.push(RaftAction::Send {
             to: peer,
             rpc: RaftRpc::AppendEntries {
-                term: self.persistent.current_term,
+                term: self.persistent.current_term(),
                 leader_id: self.cfg.node_id,
                 prev_log_index,
                 prev_log_term,
@@ -733,13 +1192,15 @@ impl RaftNode {
                 read_barrier_seq,
             },
         });
+        Ok(())
     }
 
-    fn advance_leader_commit(&mut self, actions: &mut Vec<RaftAction>) {
+    fn advance_leader_commit(&mut self, actions: &mut Vec<RaftAction>) -> Result<()> {
         let last_idx = self.persistent.last_log_index();
         let quorum = self.quorum_size();
+        let cur_term = self.persistent.current_term();
         for n in (self.commit_index + 1)..=last_idx {
-            if self.persistent.term_at(n) != Some(self.persistent.current_term) {
+            if self.persistent.term_at(n) != Some(cur_term) {
                 // Raft Figure 8 rule: never commit entries from previous terms directly.
                 continue;
             }
@@ -754,18 +1215,19 @@ impl RaftNode {
                 self.committed_in_current_term = true;
             }
         }
-        self.emit_applies(actions);
+        self.emit_applies(actions)
     }
 
-    fn emit_applies(&mut self, actions: &mut Vec<RaftAction>) {
+    fn emit_applies(&mut self, actions: &mut Vec<RaftAction>) -> Result<()> {
         if self.commit_index > self.last_applied {
-            let start = self.last_applied as usize;
-            let end = self.commit_index as usize;
-            let batch = self.persistent.log[start..end].to_vec();
-            self.last_applied = self.commit_index;
-            if !batch.is_empty() {
+            let start = self.last_applied + 1;
+            let count = (self.commit_index - self.last_applied) as usize;
+            let batch = self.persistent.read_range(start, count, usize::MAX)?;
+            if let Some(last) = batch.last() {
+                self.last_applied = last.index;
                 actions.push(RaftAction::ApplyCommitted(batch));
             }
         }
+        Ok(())
     }
 }

@@ -1,28 +1,56 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use quorum_core::env::{Clock, MonotonicClock, SystemClock};
 use quorum_core::raft::{
-    LogIndex, NodeId, PersistentRaftState, RaftAction, RaftConfig, RaftLogEntry, RaftNode, Term,
+    LogIndex, NodeId, RaftAction, RaftConfig, RaftLogEntry, RaftNode, RaftRpc, Term,
 };
-use quorum_core::txn::{RequestId, RequestStatus, TxnEngine, TxnRequest};
+use quorum_core::raft_storage::snapshot::{
+    read_snapshot_chunk, SnapshotInstallStaging, SnapshotMeta, StreamingSnapshotWriter,
+    MAX_SNAPSHOT_CHUNK_BYTES,
+};
+use quorum_core::raft_storage::{RaftLogStore, RaftStorageOptions, SegmentedRaftStore};
+use quorum_core::txn::{
+    RequestId, RequestStatus, Sha256Hasher, TxnEngine, TxnRequest, MAX_RAFT_TXN_OPS,
+};
 use quorum_core::types::{WriteOp, MAX_KEY_BYTES, MAX_SCAN_LIMIT, MAX_VALUE_BYTES};
 use quorum_core::{Engine, EngineError, EngineOptions};
 use serde::{Deserialize, Serialize};
 
-use crate::protocol::{read_frame, write_frame, WireRequest, WireResponse, WIRE_PROTOCOL_VERSION};
+use crate::membership::{validate_and_persist_membership, PeerEndpoint};
+use crate::protocol::{
+    read_frame, read_frame_or_idle, write_frame, ExportManifest, WireRequest, WireResponse,
+    WIRE_PROTOCOL_VERSION,
+};
+use crate::security::{AuthOperation, NodeStream, RbacConfig, TlsMaterial, TlsSettings};
 
 const MAX_ACTIVE_CLIENT_THREADS: usize = 256;
 const MAX_ACTIVE_METRICS_THREADS: usize = 64;
 const MAX_CACHED_OUTCOMES: usize = 4096;
 const MAX_CACHED_READ_BARRIERS: usize = 4096;
+const PEER_SEND_QUEUE_CAP: usize = 64;
 
-type PeerPool = Arc<HashMap<NodeId, Mutex<Option<TcpStream>>>>;
+#[derive(Debug, Clone)]
+enum OutboundTask {
+    Rpc {
+        to: NodeId,
+        rpc: RaftRpc,
+    },
+    SnapshotChunk {
+        to: NodeId,
+        term: Term,
+        meta: SnapshotMeta,
+        offset: u64,
+    },
+}
+
+type PeerPool = Arc<HashMap<NodeId, SyncSender<OutboundTask>>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 enum ReplicatedCommand {
@@ -32,25 +60,227 @@ enum ReplicatedCommand {
     },
 }
 
-#[derive(Debug, Clone)]
+const COMPACT_CMD_MAGIC: [u8; 4] = *b"QRBC";
+
+fn encode_replicated_batch(request: &TxnRequest, proposed_at_ms: u64) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(256);
+    out.extend_from_slice(&COMPACT_CMD_MAGIC);
+    out.extend_from_slice(&proposed_at_ms.to_le_bytes());
+
+    let ns = request.namespace.as_bytes();
+    out.extend_from_slice(&(ns.len() as u16).to_le_bytes());
+    out.extend_from_slice(ns);
+
+    let req_id = request.request_id.0.as_bytes();
+    out.extend_from_slice(&(req_id.len() as u16).to_le_bytes());
+    out.extend_from_slice(req_id);
+
+    let ph = request.payload_hash.0.as_bytes();
+    out.extend_from_slice(&(ph.len() as u16).to_le_bytes());
+    out.extend_from_slice(ph);
+
+    out.extend_from_slice(&(request.operations.len() as u32).to_le_bytes());
+    for op in &request.operations {
+        match op {
+            WriteOp::Put { key, value } => {
+                out.push(1u8);
+                out.extend_from_slice(&(key.len() as u32).to_le_bytes());
+                out.extend_from_slice(key);
+                out.extend_from_slice(&(value.len() as u32).to_le_bytes());
+                out.extend_from_slice(value);
+            }
+            WriteOp::Delete { key } => {
+                out.push(2u8);
+                out.extend_from_slice(&(key.len() as u32).to_le_bytes());
+                out.extend_from_slice(key);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn take_slice<'a>(buf: &'a [u8], c: &mut usize, n: usize) -> Result<&'a [u8], String> {
+    let end = c.checked_add(n).ok_or_else(|| "overflow".to_string())?;
+    if end > buf.len() {
+        return Err("truncated compact replicated command".to_string());
+    }
+    let slice = &buf[*c..end];
+    *c = end;
+    Ok(slice)
+}
+
+fn decode_replicated_command(
+    raw: &[u8],
+    fallback_now_ms: u64,
+) -> Result<(TxnRequest, u64), String> {
+    if raw.len() >= 4 && raw[0..4] == COMPACT_CMD_MAGIC {
+        let mut cur = 4usize;
+        let proposed_at_ms =
+            u64::from_le_bytes(take_slice(raw, &mut cur, 8)?.try_into().expect("8B"));
+        let ns_len =
+            u16::from_le_bytes(take_slice(raw, &mut cur, 2)?.try_into().expect("2B")) as usize;
+        let namespace = String::from_utf8(take_slice(raw, &mut cur, ns_len)?.to_vec())
+            .map_err(|_| "non-utf8 namespace".to_string())?;
+        let rid_len =
+            u16::from_le_bytes(take_slice(raw, &mut cur, 2)?.try_into().expect("2B")) as usize;
+        let req_id_str = String::from_utf8(take_slice(raw, &mut cur, rid_len)?.to_vec())
+            .map_err(|_| "non-utf8 request_id".to_string())?;
+        let ph_len =
+            u16::from_le_bytes(take_slice(raw, &mut cur, 2)?.try_into().expect("2B")) as usize;
+        let ph_str = String::from_utf8(take_slice(raw, &mut cur, ph_len)?.to_vec())
+            .map_err(|_| "non-utf8 payload_hash".to_string())?;
+        let op_count =
+            u32::from_le_bytes(take_slice(raw, &mut cur, 4)?.try_into().expect("4B")) as usize;
+        if op_count > MAX_RAFT_TXN_OPS {
+            return Err("compact command op_count exceeds limit".to_string());
+        }
+        let mut operations = Vec::with_capacity(op_count);
+        for _ in 0..op_count {
+            let tag = take_slice(raw, &mut cur, 1)?[0];
+            let klen =
+                u32::from_le_bytes(take_slice(raw, &mut cur, 4)?.try_into().expect("4B")) as usize;
+            let key = take_slice(raw, &mut cur, klen)?.to_vec();
+            match tag {
+                1 => {
+                    let vlen =
+                        u32::from_le_bytes(take_slice(raw, &mut cur, 4)?.try_into().expect("4B"))
+                            as usize;
+                    let value = take_slice(raw, &mut cur, vlen)?.to_vec();
+                    operations.push(WriteOp::Put { key, value });
+                }
+                2 => operations.push(WriteOp::Delete { key }),
+                other => return Err(format!("unknown compact op tag {other}")),
+            }
+        }
+        return Ok((
+            TxnRequest {
+                namespace,
+                request_id: RequestId(req_id_str),
+                payload_hash: quorum_core::txn::PayloadHash(ph_str),
+                operations,
+            },
+            proposed_at_ms,
+        ));
+    }
+
+    if let Ok(ReplicatedCommand::Batch {
+        request,
+        proposed_at_ms,
+    }) = serde_json::from_slice::<ReplicatedCommand>(raw)
+    {
+        Ok((request, proposed_at_ms))
+    } else if let Ok(req) = serde_json::from_slice::<TxnRequest>(raw) {
+        Ok((req, fallback_now_ms))
+    } else {
+        Err("invalid replicated command encoding".to_string())
+    }
+}
+
+#[derive(Clone)]
 pub struct ServerConfig {
     pub node_id: NodeId,
     pub listen_addr: SocketAddr,
     pub metrics_addr: Option<SocketAddr>,
     pub peers: HashMap<NodeId, SocketAddr>,
+    /// Optional hostname:port peer endpoints (merged with `peers`, supporting DNS names in containers).
+    pub peer_endpoints: HashMap<NodeId, String>,
     pub data_dir: PathBuf,
     pub election_timeout_ms: u64,
     pub retention_window_ms: u64,
     pub auth_token: Option<String>,
+    pub rbac: RbacConfig,
+    pub tls: Option<TlsSettings>,
+    pub cluster_id: String,
+    pub max_segment_bytes: u64,
+    pub raft_compaction_threshold_entries: u64,
+    pub raft_compaction_threshold_bytes: u64,
+}
+
+impl std::fmt::Debug for ServerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerConfig")
+            .field("node_id", &self.node_id)
+            .field("listen_addr", &self.listen_addr)
+            .field("metrics_addr", &self.metrics_addr)
+            .field(
+                "peer_count",
+                &(self.peers.len().max(self.peer_endpoints.len())),
+            )
+            .field("data_dir", &self.data_dir)
+            .field("cluster_id", &self.cluster_id)
+            .field("auth_token_set", &self.auth_token.is_some())
+            .field("rbac", &self.rbac)
+            .field("tls", &self.tls)
+            .finish()
+    }
+}
+
+impl ServerConfig {
+    fn resolved_rbac(&self) -> RbacConfig {
+        let mut r = self.rbac.clone();
+        if r.legacy_shared_token.is_none() {
+            r.legacy_shared_token = self.auth_token.clone();
+        }
+        r
+    }
+
+    fn resolved_peer_endpoints(&self) -> Result<HashMap<NodeId, PeerEndpoint>, String> {
+        let mut map = HashMap::new();
+        for (&id, &addr) in &self.peers {
+            map.insert(id, PeerEndpoint::from_socket_addr(id, addr));
+        }
+        for (&id, raw) in &self.peer_endpoints {
+            map.insert(id, PeerEndpoint::from_raw(id, raw.clone())?);
+        }
+        Ok(map)
+    }
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            node_id: 1,
+            listen_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            metrics_addr: None,
+            peers: HashMap::new(),
+            peer_endpoints: HashMap::new(),
+            data_dir: PathBuf::from("./demo-db"),
+            election_timeout_ms: 300,
+            retention_window_ms: 60_000,
+            auth_token: None,
+            rbac: RbacConfig::default(),
+            tls: None,
+            cluster_id: "quorumdb-default".to_string(),
+            max_segment_bytes: 16 * 1024 * 1024,
+            raft_compaction_threshold_entries: 10_000,
+            raft_compaction_threshold_bytes: 8 * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+struct CompactionMetrics {
+    compactions_total: u64,
+    last_compaction_ms: u64,
+    last_snapshot_bytes: u64,
+    snapshots_installed_total: u64,
+    last_install_snapshot_ms: u64,
+    compacting: bool,
 }
 
 struct NodeShared {
     cfg: ServerConfig,
-    raft: RaftNode,
+    rbac: RbacConfig,
+    tls_enabled: bool,
+    require_client_mtls: bool,
+    raft: RaftNode<SegmentedRaftStore>,
     txn: TxnEngine,
     waiting_proposals: HashMap<LogIndex, (Term, RequestId)>,
-    committed_outcomes: HashMap<(LogIndex, Term, RequestId), Result<RequestStatus, String>>,
-    ready_reads: HashMap<u64, LogIndex>,
+    committed_outcomes: BTreeMap<(LogIndex, Term, RequestId), Result<RequestStatus, String>>,
+    ready_reads: BTreeMap<u64, LogIndex>,
+    snapshot_staging: Option<SnapshotInstallStaging>,
+    next_snapshot_seq: u64,
+    compaction_metrics: CompactionMetrics,
     fatal_error: Option<String>,
 }
 
@@ -91,16 +321,64 @@ impl ServerHandle {
 
 pub fn start_node(cfg: ServerConfig) -> Result<ServerHandle, String> {
     std::fs::create_dir_all(&cfg.data_dir).map_err(|e| e.to_string())?;
+    let peer_map = cfg.resolved_peer_endpoints()?;
+    let membership =
+        validate_and_persist_membership(&cfg.data_dir, &cfg.cluster_id, cfg.node_id, &peer_map)
+            .map_err(|e| e.to_string())?;
+    let tls_material = match &cfg.tls {
+        Some(t) => Some(TlsMaterial::load(t)?),
+        None => None,
+    };
+    let rbac = cfg.resolved_rbac();
+
     let engine =
         Engine::open(&cfg.data_dir, EngineOptions::default()).map_err(|e| e.to_string())?;
     let txn = TxnEngine::new(engine, cfg.retention_window_ms);
 
+    let peer_ids: Vec<NodeId> = membership
+        .member_ids
+        .iter()
+        .copied()
+        .filter(|&id| id != cfg.node_id)
+        .collect();
+    let raft_cfg = RaftConfig::new(cfg.node_id, peer_ids, cfg.election_timeout_ms)
+        .map_err(|e| e.to_string())?;
+    let storage_opts = RaftStorageOptions {
+        cluster_id: cfg.cluster_id.clone(),
+        max_segment_bytes: cfg.max_segment_bytes,
+        ..Default::default()
+    };
     let persistent =
-        PersistentRaftState::load_if_exists(&cfg.data_dir).map_err(|e| e.to_string())?;
-    let persistent = persistent.unwrap_or_default();
+        SegmentedRaftStore::open(&cfg.data_dir, storage_opts).map_err(|e| e.to_string())?;
+    let mut persisted_applied = txn
+        .applied_raft_state()
+        .map_err(|e| e.to_string())?
+        .map_or(0, |s| s.last_applied_index);
+    // Recover if an earlier InstallSnapshot persisted its Raft manifest anchor right before crashing
+    // ahead of `install_snapshot_from_qsnap`.
+    if let Some(snap) = persistent.snapshot_meta().cloned() {
+        if persisted_applied < snap.last_included_index {
+            let snap_path = cfg.data_dir.join(&snap.file_name);
+            let verified = quorum_core::raft_storage::snapshot::verify_snapshot_file(&snap_path)
+                .map_err(|e| format!("recover pending snapshot install: {e}"))?;
+            if verified.snapshot_id != snap.snapshot_id
+                || verified.last_included_index != snap.last_included_index
+                || verified.sha256_digest != snap.sha256_digest
+            {
+                return Err("pending snapshot metadata mismatch on startup recovery".to_string());
+            }
+            txn.engine()
+                .install_snapshot_from_qsnap(&snap_path)
+                .map_err(|e| format!("recover pending snapshot state machine: {e}"))?;
+            persisted_applied = txn
+                .applied_raft_state()
+                .map_err(|e| e.to_string())?
+                .map_or(0, |s| s.last_applied_index);
+        }
+    }
     let now = MonotonicClock.now_ms();
-    let raft_cfg = RaftConfig::three_node(cfg.node_id, cfg.election_timeout_ms);
-    let raft = RaftNode::new(raft_cfg, persistent, now);
+    let raft = RaftNode::with_applied_index(raft_cfg, persistent, persisted_applied, now)
+        .map_err(|e| e.to_string())?;
 
     let listener = TcpListener::bind(cfg.listen_addr).map_err(|e| e.to_string())?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -117,14 +395,23 @@ pub fn start_node(cfg: ServerConfig) -> Result<ServerHandle, String> {
     };
     let actual_metrics = metrics_listener.as_ref().map(|(_, a)| *a);
 
+    let tls_enabled = tls_material.is_some();
+    let require_client_mtls = tls_material.as_ref().is_some_and(|t| t.require_client_mtls);
+
     let shared = Arc::new((
         Mutex::new(NodeShared {
             cfg: cfg.clone(),
+            rbac: rbac.clone(),
+            tls_enabled,
+            require_client_mtls,
             raft,
             txn,
             waiting_proposals: HashMap::new(),
-            committed_outcomes: HashMap::new(),
-            ready_reads: HashMap::new(),
+            committed_outcomes: BTreeMap::new(),
+            ready_reads: BTreeMap::new(),
+            snapshot_staging: None,
+            next_snapshot_seq: 1,
+            compaction_metrics: CompactionMetrics::default(),
             fatal_error: None,
         }),
         Condvar::new(),
@@ -132,22 +419,38 @@ pub fn start_node(cfg: ServerConfig) -> Result<ServerHandle, String> {
     let stop = Arc::new(AtomicBool::new(false));
     let active_clients = Arc::new(AtomicUsize::new(0));
     let active_metrics = Arc::new(AtomicUsize::new(0));
-    let peer_pool: PeerPool = Arc::new(
-        cfg.peers
-            .keys()
-            .map(|&pid| (pid, Mutex::new(None)))
-            .collect(),
-    );
-    let mut threads = Vec::new();
 
-    // Tick thread driving Raft elections & heartbeats.
+    let mut threads = Vec::new();
+    let mut peer_senders = HashMap::new();
+    let peer_token = rbac.peer_outbound_token();
+    for (pid, endpoint) in peer_map {
+        let (tx, rx) = mpsc::sync_channel::<OutboundTask>(PEER_SEND_QUEUE_CAP);
+        peer_senders.insert(pid, tx);
+        let stop_p = Arc::clone(&stop);
+        let from_node = cfg.node_id;
+        let auth_token = peer_token.clone();
+        let data_dir = cfg.data_dir.clone();
+        let tls_c = tls_material.clone();
+        threads.push(std::thread::spawn(move || {
+            peer_sender_loop(
+                from_node,
+                pid,
+                endpoint,
+                &auth_token,
+                &data_dir,
+                tls_c.as_ref(),
+                rx,
+                stop_p,
+            );
+        }));
+    }
+    let peer_pool: PeerPool = Arc::new(peer_senders);
+
+    // Tick thread driving Raft elections, heartbeats & policy-driven snapshot compaction.
     {
         let shared_c = Arc::clone(&shared);
         let stop_c = Arc::clone(&stop);
-        let peers = cfg.peers.clone();
         let pool_c = Arc::clone(&peer_pool);
-        let node_id = cfg.node_id;
-        let auth_token = cfg.auth_token.clone();
         threads.push(std::thread::spawn(move || {
             while !stop_c.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(25));
@@ -160,10 +463,18 @@ pub fn start_node(cfg: ServerConfig) -> Result<ServerHandle, String> {
                     if guard.fatal_error.is_some() {
                         continue;
                     }
-                    let actions = guard.raft.tick(MonotonicClock.now_ms());
-                    process_actions(&mut guard, actions, cv)
+                    match guard.raft.try_tick(MonotonicClock.now_ms()) {
+                        Ok(actions) => process_actions(&mut guard, actions, cv),
+                        Err(e) => {
+                            guard.fatal_error = Some(format!("raft tick persistence failed: {e}"));
+                            eprintln!("[node {}] FATAL tick error: {e}", guard.cfg.node_id);
+                            cv.notify_all();
+                            Vec::new()
+                        }
+                    }
                 };
-                dispatch_outbound(node_id, &auth_token, &peers, &pool_c, outbound);
+                dispatch_outbound(&pool_c, outbound);
+                maybe_run_raft_compaction(&shared_c);
             }
         }));
     }
@@ -174,6 +485,7 @@ pub fn start_node(cfg: ServerConfig) -> Result<ServerHandle, String> {
         let stop_c = Arc::clone(&stop);
         let pool_c = Arc::clone(&peer_pool);
         let active_c = Arc::clone(&active_clients);
+        let tls_c = tls_material.clone();
         threads.push(std::thread::spawn(move || {
             while !stop_c.load(Ordering::SeqCst) {
                 match listener.accept() {
@@ -186,9 +498,10 @@ pub fn start_node(cfg: ServerConfig) -> Result<ServerHandle, String> {
                         let st_c = Arc::clone(&stop_c);
                         let p_c = Arc::clone(&pool_c);
                         let act_c = Arc::clone(&active_c);
+                        let tls_conn = tls_c.clone();
                         act_c.fetch_add(1, Ordering::AcqRel);
                         std::thread::spawn(move || {
-                            handle_tcp_client(stream, s_c, p_c, st_c);
+                            handle_tcp_client(stream, tls_conn.as_ref(), s_c, p_c, st_c);
                             act_c.fetch_sub(1, Ordering::AcqRel);
                         });
                     }
@@ -221,12 +534,28 @@ pub fn start_node(cfg: ServerConfig) -> Result<ServerHandle, String> {
                             let _ = stream.set_nonblocking(false);
                             let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
                             let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-                            let mut req_buf = [0u8; 1024];
-                            let n = stream.read(&mut req_buf).unwrap_or(0);
-                            let req_str = String::from_utf8_lossy(&req_buf[..n]);
+                            let mut req_bytes = Vec::with_capacity(512);
+                            let mut chunk = [0u8; 1024];
+                            while req_bytes.len() < 8192 {
+                                match stream.read(&mut chunk) {
+                                    Ok(0) => break,
+                                    Ok(n) => {
+                                        req_bytes.extend_from_slice(&chunk[..n]);
+                                        if req_bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+                                            break;
+                                        }
+                                    }
+                                    Err(_) => break,
+                                }
+                            }
+                            let req_str = String::from_utf8_lossy(&req_bytes);
+                            let first_line = req_str.lines().next().unwrap_or("");
+                            let bearer = extract_http_bearer(&req_str);
                             let (status_line, body, ctype) = {
                                 let (lock, _) = &*s_c;
                                 let g = lock.lock().expect("node lock");
+                                let is_metrics = first_line.starts_with("GET /metrics ")
+                                    || first_line.starts_with("GET /metrics?");
                                 if let Some(ref fatal) = g.fatal_error {
                                     (
                                         "503 Service Unavailable",
@@ -238,23 +567,105 @@ pub fn start_node(cfg: ServerConfig) -> Result<ServerHandle, String> {
                                         .to_string(),
                                         "application/json",
                                     )
-                                } else if req_str.starts_with("GET /metrics") {
-                                    let st = g.txn.engine().stats().unwrap_or_default();
-                                    let body = format!(
-                                        "quorum_raft_term {}\nquorum_commit_index {}\nquorum_last_applied {}\nquorum_wal_bytes {}\nquorum_sstable_count {}\n",
-                                        g.raft.persistent.current_term,
-                                        g.raft.commit_index,
-                                        g.raft.last_applied,
-                                        st.wal_bytes,
-                                        st.sstable_count
-                                    );
-                                    ("200 OK", body, "text/plain; version=0.0.4")
+                                } else if is_metrics {
+                                    if let Err(err) =
+                                        g.rbac.authorize(AuthOperation::Admin, &bearer, None, false)
+                                    {
+                                        let code = if err.starts_with("forbidden") {
+                                            "403 Forbidden"
+                                        } else {
+                                            "401 Unauthorized"
+                                        };
+                                        (
+                                            code,
+                                            serde_json::json!({ "error": err }).to_string(),
+                                            "application/json",
+                                        )
+                                    } else {
+                                        let st = g.txn.engine().stats().unwrap_or_default();
+                                        let r_st = g.raft.persistent.stats();
+                                        let snap_idx = g
+                                            .raft
+                                            .persistent
+                                            .snapshot_meta()
+                                            .map_or(0, |s| s.last_included_index);
+                                        let is_leader = u8::from(g.raft.role == quorum_core::raft::Role::Leader);
+                                        let body = format!(
+                                            concat!(
+                                                "# HELP quorum_node_is_leader 1 if this node currently holds Raft leadership, else 0.\n",
+                                                "# TYPE quorum_node_is_leader gauge\n",
+                                                "quorum_node_is_leader {}\n",
+                                                "# HELP quorum_raft_term Current persistent Raft term.\n",
+                                                "# TYPE quorum_raft_term gauge\n",
+                                                "quorum_raft_term {}\n",
+                                                "# HELP quorum_commit_index Highest Raft log index known committed.\n",
+                                                "# TYPE quorum_commit_index gauge\n",
+                                                "quorum_commit_index {}\n",
+                                                "# HELP quorum_last_applied Highest Raft log index applied to the state machine.\n",
+                                                "# TYPE quorum_last_applied gauge\n",
+                                                "quorum_last_applied {}\n",
+                                                "# HELP quorum_raft_first_index First retained Raft log index after compaction.\n",
+                                                "# TYPE quorum_raft_first_index gauge\n",
+                                                "quorum_raft_first_index {}\n",
+                                                "# TYPE quorum_raft_segments gauge\n",
+                                                "quorum_raft_segments {}\n",
+                                                "# TYPE quorum_raft_log_bytes gauge\n",
+                                                "quorum_raft_log_bytes {}\n",
+                                                "# TYPE quorum_snapshot_last_index gauge\n",
+                                                "quorum_snapshot_last_index {}\n",
+                                                "# TYPE quorum_compactions_total counter\n",
+                                                "quorum_compactions_total {}\n",
+                                                "# TYPE quorum_compaction_last_ms gauge\n",
+                                                "quorum_compaction_last_ms {}\n",
+                                                "# TYPE quorum_compaction_last_snapshot_bytes gauge\n",
+                                                "quorum_compaction_last_snapshot_bytes {}\n",
+                                                "# TYPE quorum_snapshots_installed_total counter\n",
+                                                "quorum_snapshots_installed_total {}\n",
+                                                "# TYPE quorum_install_snapshot_last_ms gauge\n",
+                                                "quorum_install_snapshot_last_ms {}\n",
+                                                "# TYPE quorum_wal_bytes gauge\n",
+                                                "quorum_wal_bytes {}\n",
+                                                "# TYPE quorum_sstable_count gauge\n",
+                                                "quorum_sstable_count {}\n"
+                                            ),
+                                            is_leader,
+                                            g.raft.current_term(),
+                                            g.raft.commit_index,
+                                            g.raft.last_applied,
+                                            r_st.first_retained_index,
+                                            r_st.segment_count,
+                                            r_st.total_segment_bytes,
+                                            snap_idx,
+                                            g.compaction_metrics.compactions_total,
+                                            g.compaction_metrics.last_compaction_ms,
+                                            g.compaction_metrics.last_snapshot_bytes,
+                                            g.compaction_metrics.snapshots_installed_total,
+                                            g.compaction_metrics.last_install_snapshot_ms,
+                                            st.wal_bytes,
+                                            st.sstable_count
+                                        );
+                                        ("200 OK", body, "text/plain; version=0.0.4")
+                                    }
+                                } else if g.rbac.is_auth_enabled()
+                                    && g.rbac
+                                        .authorize(AuthOperation::Read, &bearer, None, false)
+                                        .is_err()
+                                {
+                                    // Unauthenticated /health still acts as a liveness probe without leaking term/leader topology.
+                                    (
+                                        "200 OK",
+                                        serde_json::json!({ "status": "ok" }).to_string(),
+                                        "application/json",
+                                    )
                                 } else {
                                     let body = serde_json::json!({
                                         "status": "ok",
                                         "node_id": g.cfg.node_id,
+                                        "cluster_id": g.cfg.cluster_id,
                                         "role": g.raft.role,
-                                        "term": g.raft.persistent.current_term,
+                                        "term": g.raft.current_term(),
+                                        "commit_index": g.raft.commit_index,
+                                        "last_applied": g.raft.last_applied,
                                         "leader_hint": g.raft.leader_hint,
                                     })
                                     .to_string();
@@ -291,7 +702,7 @@ fn process_actions(
     guard: &mut NodeShared,
     actions: Vec<RaftAction>,
     cv: &Condvar,
-) -> Vec<(NodeId, quorum_core::raft::RaftRpc)> {
+) -> Vec<OutboundTask> {
     let mut outbound = Vec::new();
     let fallback_now_ms = SystemClock.now_ms();
     for act in actions {
@@ -302,7 +713,7 @@ fn process_actions(
         }
         match act {
             RaftAction::PersistState => {
-                if let Err(e) = guard.raft.persistent.save_atomic(&guard.cfg.data_dir) {
+                if let Err(e) = guard.raft.persistent.sync() {
                     guard.fatal_error = Some(format!("raft state persistence failed: {e}"));
                     eprintln!("[node {}] FATAL persist error: {e}", guard.cfg.node_id);
                     outbound.clear();
@@ -311,7 +722,165 @@ fn process_actions(
                 }
             }
             RaftAction::Send { to, rpc } => {
-                outbound.push((to, rpc));
+                outbound.push(OutboundTask::Rpc { to, rpc });
+            }
+            RaftAction::SendSnapshotChunk {
+                to,
+                term,
+                meta,
+                offset,
+            } => {
+                outbound.push(OutboundTask::SnapshotChunk {
+                    to,
+                    term,
+                    meta,
+                    offset,
+                });
+            }
+            RaftAction::StageSnapshotChunk {
+                leader_id,
+                term,
+                meta,
+                offset,
+                data,
+                done,
+            } => {
+                let t0 = Instant::now();
+                let need_new = guard
+                    .snapshot_staging
+                    .as_ref()
+                    .is_none_or(|s| s.snapshot_id() != meta.snapshot_id);
+                if need_new {
+                    if let Some(prev) = guard.snapshot_staging.take() {
+                        prev.abort();
+                    }
+                    match SnapshotInstallStaging::new(&guard.cfg.data_dir, &meta) {
+                        Ok(s) => guard.snapshot_staging = Some(s),
+                        Err(e) => {
+                            eprintln!(
+                                "[node {}] rejected snapshot header {}: {e}",
+                                guard.cfg.node_id, meta.snapshot_id
+                            );
+                            outbound.push(OutboundTask::Rpc {
+                                to: leader_id,
+                                rpc: RaftRpc::InstallSnapshotResp {
+                                    term,
+                                    follower_id: guard.cfg.node_id,
+                                    snapshot_id: meta.snapshot_id,
+                                    last_included_index: meta.last_included_index,
+                                    accepted: false,
+                                    next_offset: 0,
+                                    installed: false,
+                                },
+                            });
+                            continue;
+                        }
+                    }
+                }
+                let append_res = guard
+                    .snapshot_staging
+                    .as_mut()
+                    .expect("staging initialized")
+                    .append_chunk(offset, &data);
+                let (accepted, next_offset) = match append_res {
+                    Ok(v) => v,
+                    Err(e) => {
+                        if let Some(st) = guard.snapshot_staging.take() {
+                            st.abort();
+                        }
+                        eprintln!(
+                            "[node {}] snapshot chunk stage failed: {e}",
+                            guard.cfg.node_id
+                        );
+                        outbound.push(OutboundTask::Rpc {
+                            to: leader_id,
+                            rpc: RaftRpc::InstallSnapshotResp {
+                                term,
+                                follower_id: guard.cfg.node_id,
+                                snapshot_id: meta.snapshot_id,
+                                last_included_index: meta.last_included_index,
+                                accepted: false,
+                                next_offset: 0,
+                                installed: false,
+                            },
+                        });
+                        continue;
+                    }
+                };
+                if !done || !accepted {
+                    outbound.push(OutboundTask::Rpc {
+                        to: leader_id,
+                        rpc: RaftRpc::InstallSnapshotResp {
+                            term,
+                            follower_id: guard.cfg.node_id,
+                            snapshot_id: meta.snapshot_id,
+                            last_included_index: meta.last_included_index,
+                            accepted,
+                            next_offset,
+                            installed: false,
+                        },
+                    });
+                    continue;
+                }
+
+                // Final chunk arrived cleanly: verify full SHA-256, publish Raft snapshot anchor first
+                // (recoverable idempotently on restart via `start_node` if crash precedes engine swap),
+                // then install atomic SSTables + s:applied_raft.
+                let staging = guard.snapshot_staging.take().expect("staging initialized");
+                let data_dir = guard.cfg.data_dir.clone();
+                match staging.finalize_and_verify(&data_dir) {
+                    Ok((verified_meta, snap_path)) => {
+                        if let Err(e) = guard.raft.complete_snapshot_install(&verified_meta) {
+                            guard.fatal_error =
+                                Some(format!("snapshot raft anchor install failed: {e}"));
+                            outbound.clear();
+                            cv.notify_all();
+                            return outbound;
+                        }
+                        if let Err(e) = guard.txn.engine().install_snapshot_from_qsnap(&snap_path) {
+                            guard.fatal_error =
+                                Some(format!("snapshot state-machine install failed: {e}"));
+                            outbound.clear();
+                            cv.notify_all();
+                            return outbound;
+                        }
+                        guard.compaction_metrics.snapshots_installed_total += 1;
+                        guard.compaction_metrics.last_install_snapshot_ms =
+                            t0.elapsed().as_millis() as u64;
+                        guard.compaction_metrics.last_snapshot_bytes = verified_meta.byte_len;
+                        cv.notify_all();
+                        outbound.push(OutboundTask::Rpc {
+                            to: leader_id,
+                            rpc: RaftRpc::InstallSnapshotResp {
+                                term,
+                                follower_id: guard.cfg.node_id,
+                                snapshot_id: verified_meta.snapshot_id,
+                                last_included_index: verified_meta.last_included_index,
+                                accepted: true,
+                                next_offset: verified_meta.byte_len,
+                                installed: true,
+                            },
+                        });
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "[node {}] corrupt snapshot rejected ({}): {e}",
+                            guard.cfg.node_id, meta.snapshot_id
+                        );
+                        outbound.push(OutboundTask::Rpc {
+                            to: leader_id,
+                            rpc: RaftRpc::InstallSnapshotResp {
+                                term,
+                                follower_id: guard.cfg.node_id,
+                                snapshot_id: meta.snapshot_id,
+                                last_included_index: meta.last_included_index,
+                                accepted: false,
+                                next_offset: 0,
+                                installed: false,
+                            },
+                        });
+                    }
+                }
             }
             RaftAction::ApplyCommitted(entries) => {
                 apply_committed_entries(guard, entries, fallback_now_ms);
@@ -325,8 +894,8 @@ fn process_actions(
                 read_id,
                 read_index,
             } => {
-                if guard.ready_reads.len() >= MAX_CACHED_READ_BARRIERS {
-                    guard.ready_reads.clear();
+                while guard.ready_reads.len() >= MAX_CACHED_READ_BARRIERS {
+                    guard.ready_reads.pop_first();
                 }
                 guard.ready_reads.insert(read_id, read_index);
                 cv.notify_all();
@@ -343,24 +912,22 @@ fn apply_committed_entries(
 ) {
     for entry in entries {
         if entry.command.is_empty() {
+            if let Err(fatal) = guard.txn.advance_applied_marker(entry.index, entry.term) {
+                guard.fatal_error = Some(format!(
+                    "committed no-op apply marker failed at index {}: {fatal}",
+                    entry.index
+                ));
+                return;
+            }
             continue;
         }
-        let decoded: std::result::Result<(TxnRequest, u64), String> =
-            if let Ok(ReplicatedCommand::Batch {
-                request,
-                proposed_at_ms,
-            }) = serde_json::from_slice::<ReplicatedCommand>(&entry.command)
-            {
-                Ok((request, proposed_at_ms))
-            } else if let Ok(req) = serde_json::from_slice::<TxnRequest>(&entry.command) {
-                Ok((req, fallback_now_ms))
-            } else {
-                Err("invalid replicated command encoding".to_string())
-            };
+        let decoded = decode_replicated_command(&entry.command, fallback_now_ms);
 
         match decoded {
             Ok((req, ts_ms)) => {
-                let res = guard.txn.apply_committed(&req, ts_ms);
+                let res = guard
+                    .txn
+                    .apply_committed_raft(&req, ts_ms, entry.index, entry.term);
                 let outcome = match res {
                     Ok(status) => Ok(status),
                     Err(err @ (EngineError::InvalidInput(_) | EngineError::PayloadMismatch)) => {
@@ -381,8 +948,8 @@ fn apply_committed_entries(
                 if guard.waiting_proposals.remove(&entry.index)
                     == Some((entry.term, req.request_id.clone()))
                 {
-                    if guard.committed_outcomes.len() >= MAX_CACHED_OUTCOMES {
-                        guard.committed_outcomes.clear();
+                    while guard.committed_outcomes.len() >= MAX_CACHED_OUTCOMES {
+                        guard.committed_outcomes.pop_first();
                     }
                     guard
                         .committed_outcomes
@@ -400,24 +967,106 @@ fn apply_committed_entries(
     }
 }
 
-fn send_raft_rpc(addr: SocketAddr, slot: &Mutex<Option<TcpStream>>, msg: &WireRequest) {
-    let mut guard = slot.lock().expect("peer conn lock");
-    let mut cached = guard.take();
+#[allow(clippy::too_many_arguments)]
+fn peer_sender_loop(
+    from_node: NodeId,
+    to_node: NodeId,
+    mut endpoint: PeerEndpoint,
+    auth_token: &Option<String>,
+    data_dir: &Path,
+    tls: Option<&TlsMaterial>,
+    rx: mpsc::Receiver<OutboundTask>,
+    stop: Arc<AtomicBool>,
+) {
+    let mut cached_stream: Option<NodeStream> = None;
+    while !stop.load(Ordering::Acquire) {
+        let task = match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(t) => t,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        let wire_msg = match task {
+            OutboundTask::Rpc { rpc, .. } => WireRequest::Raft {
+                from_node,
+                rpc,
+                auth_token: auth_token.clone(),
+            },
+            OutboundTask::SnapshotChunk {
+                term, meta, offset, ..
+            } => {
+                let snap_path = data_dir.join(&meta.file_name);
+                match read_snapshot_chunk(&snap_path, offset, MAX_SNAPSHOT_CHUNK_BYTES) {
+                    Ok((data, done, _total)) => WireRequest::Raft {
+                        from_node,
+                        rpc: RaftRpc::InstallSnapshot {
+                            term,
+                            leader_id: from_node,
+                            meta,
+                            offset,
+                            data,
+                            done,
+                        },
+                        auth_token: auth_token.clone(),
+                    },
+                    Err(e)
+                        if e.to_string().contains("No such file or directory")
+                            || matches!(
+                                e,
+                                EngineError::Io { ref source, .. }
+                                if source.kind() == std::io::ErrorKind::NotFound
+                            ) =>
+                    {
+                        // Snapshot file was already superseded by a newer compaction; next tick refreshes meta.
+                        continue;
+                    }
+                    Err(e) => {
+                        eprintln!("[node {from_node}] snapshot chunk read error: {e}");
+                        continue;
+                    }
+                }
+            }
+        };
+        send_raft_rpc(to_node, &mut endpoint, tls, &mut cached_stream, &wire_msg);
+    }
+}
+
+fn send_raft_rpc(
+    to_node: NodeId,
+    endpoint: &mut PeerEndpoint,
+    tls: Option<&TlsMaterial>,
+    cached: &mut Option<NodeStream>,
+    msg: &WireRequest,
+) {
     for attempt in 0..2 {
         let mut stream = if let Some(s) = cached.take() {
             s
         } else {
-            let Ok(s) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
+            let Ok(addr) = endpoint.resolve() else {
                 return;
             };
-            let _ = s.set_nodelay(true);
-            let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
-            let _ = s.set_write_timeout(Some(Duration::from_millis(500)));
-            s
+            let Ok(raw) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
+                return;
+            };
+            let _ = raw.set_nodelay(true);
+            let _ = raw.set_read_timeout(Some(Duration::from_millis(1000)));
+            let _ = raw.set_write_timeout(Some(Duration::from_millis(1000)));
+            let wrapped = match tls {
+                Some(mat) => match NodeStream::connect_peer_tls(raw, to_node, mat) {
+                    Ok(s) => s,
+                    Err(_) => return,
+                },
+                None => NodeStream::Plain(raw),
+            };
+            wrapped.set_timeouts(
+                Some(Duration::from_millis(1000)),
+                Some(Duration::from_millis(1000)),
+            );
+            wrapped
         };
-        if write_frame(&mut stream, msg).is_ok() && read_frame::<WireResponse>(&mut stream).is_ok()
+        if write_frame(&mut stream, msg).is_ok()
+            && read_frame::<_, WireResponse>(&mut stream).is_ok()
         {
-            *guard = Some(stream);
+            *cached = Some(stream);
             return;
         }
         if attempt == 1 {
@@ -426,74 +1075,189 @@ fn send_raft_rpc(addr: SocketAddr, slot: &Mutex<Option<TcpStream>>, msg: &WireRe
     }
 }
 
-fn dispatch_outbound(
-    from_node: NodeId,
-    auth_token: &Option<String>,
-    peers: &HashMap<NodeId, SocketAddr>,
-    peer_pool: &PeerPool,
-    outbound: Vec<(NodeId, quorum_core::raft::RaftRpc)>,
-) {
-    for (to, rpc) in outbound {
-        let Some(&addr) = peers.get(&to) else {
-            continue;
+fn dispatch_outbound(peer_pool: &PeerPool, outbound: Vec<OutboundTask>) {
+    for task in outbound {
+        let to = match &task {
+            OutboundTask::Rpc { to, .. } | OutboundTask::SnapshotChunk { to, .. } => *to,
         };
-        let pool_c = Arc::clone(peer_pool);
-        let msg = WireRequest::Raft {
-            from_node,
-            rpc,
-            auth_token: auth_token.clone(),
-        };
-        std::thread::spawn(move || {
-            if let Some(slot) = pool_c.get(&to) {
-                send_raft_rpc(addr, slot, &msg);
+        if let Some(tx) = peer_pool.get(&to) {
+            if let Err(TrySendError::Full(_)) = tx.try_send(task) {
+                // Bounded backpressure: Raft retries heartbeats/chunks cleanly on next tick.
             }
-        });
+        }
     }
 }
 
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
+fn maybe_run_raft_compaction(shared: &Arc<(Mutex<NodeShared>, Condvar)>) {
+    let (lock, _) = &**shared;
+    let setup = {
+        let mut g = lock.lock().expect("node lock");
+        if g.fatal_error.is_some() || g.compaction_metrics.compacting {
+            return;
+        }
+        let ent_thresh = g.cfg.raft_compaction_threshold_entries;
+        let byte_thresh = g.cfg.raft_compaction_threshold_bytes;
+        if ent_thresh == 0 && byte_thresh == 0 {
+            return;
+        }
+        let first_idx = g.raft.persistent.first_index();
+        let applied_idx = g.raft.last_applied;
+        if applied_idx < first_idx || applied_idx != g.raft.commit_index {
+            return;
+        }
+        let retained_entries = applied_idx.saturating_sub(first_idx - 1);
+        let retained_bytes = g.raft.persistent.stats().total_segment_bytes;
+        let trigger_ent = ent_thresh > 0 && retained_entries >= ent_thresh;
+        let trigger_bytes = byte_thresh > 0 && retained_bytes >= byte_thresh;
+        if !trigger_ent && !trigger_bytes {
+            return;
+        }
+        let Some(applied_term) = g.raft.persistent.term_at(applied_idx) else {
+            return;
+        };
+        let view = match g.txn.engine().capture_immutable_snapshot_view() {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[node {}] snapshot capture view error: {e}", g.cfg.node_id);
+                return;
+            }
+        };
+        let seq = g.next_snapshot_seq;
+        g.next_snapshot_seq += 1;
+        let snap_id = format!("n{}-idx{applied_idx}-t{applied_term}-{seq}", g.cfg.node_id);
+        let data_dir = g.cfg.data_dir.clone();
+        let cluster_id = g.cfg.cluster_id.clone();
+        g.compaction_metrics.compacting = true;
+        (
+            view,
+            data_dir,
+            cluster_id,
+            snap_id,
+            applied_idx,
+            applied_term,
+        )
+    };
+
+    let (view, data_dir, cluster_id, snap_id, applied_idx, applied_term) = setup;
+    let t0 = Instant::now();
+    let res = (|| -> quorum_core::Result<SnapshotMeta> {
+        let mut writer = StreamingSnapshotWriter::create(
+            &data_dir,
+            snap_id,
+            cluster_id,
+            applied_idx,
+            applied_term,
+            applied_idx,
+        )?;
+        view.stream_entries(4096, |chunk| {
+            for (k, v) in chunk {
+                writer.write_entry(k, v)?;
+            }
+            Ok(())
+        })?;
+        writer.finish_and_publish(&data_dir)
+    })();
+    drop(view);
+
+    let mut g = lock.lock().expect("node lock");
+    g.compaction_metrics.compacting = false;
+    match res {
+        Ok(meta) => {
+            let byte_len = meta.byte_len;
+            match g.raft.compact_log_with_snapshot(meta) {
+                Ok(_) => {
+                    g.compaction_metrics.compactions_total += 1;
+                    g.compaction_metrics.last_compaction_ms = t0.elapsed().as_millis() as u64;
+                    g.compaction_metrics.last_snapshot_bytes = byte_len;
+                }
+                Err(e) => {
+                    eprintln!("[node {}] raft compact publish failed: {e}", g.cfg.node_id);
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!(
+                "[node {}] raft snapshot creation failed: {e}",
+                g.cfg.node_id
+            );
+        }
     }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
-fn check_auth(cfg: &ServerConfig, token: &Option<String>) -> Result<(), String> {
-    match &cfg.auth_token {
-        Some(expected) => match token {
-            Some(provided) if ct_eq(provided.as_bytes(), expected.as_bytes()) => Ok(()),
-            _ => Err("unauthorized".to_string()),
-        },
-        None => Ok(()),
+fn extract_http_bearer(req_str: &str) -> Option<String> {
+    for line in req_str.lines().skip(1) {
+        if line.trim().is_empty() {
+            break;
+        }
+        if let Some((name, val)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("authorization") {
+                let v = val.trim();
+                if let Some(tok) = v
+                    .strip_prefix("Bearer ")
+                    .or_else(|| v.strip_prefix("bearer "))
+                {
+                    return Some(tok.trim().to_string());
+                }
+            }
+        }
     }
+    None
+}
+
+fn rpc_sender_id(rpc: &RaftRpc) -> NodeId {
+    match rpc {
+        RaftRpc::RequestVote { candidate_id, .. } => *candidate_id,
+        RaftRpc::RequestVoteResp { voter_id, .. } => *voter_id,
+        RaftRpc::AppendEntries { leader_id, .. } => *leader_id,
+        RaftRpc::AppendEntriesResp { follower_id, .. } => *follower_id,
+        RaftRpc::InstallSnapshot { leader_id, .. } => *leader_id,
+        RaftRpc::InstallSnapshotResp { follower_id, .. } => *follower_id,
+    }
+}
+
+fn authorize_request(
+    g: &NodeShared,
+    op: AuthOperation,
+    token: &Option<String>,
+    peer_leaf: Option<&rustls::pki_types::CertificateDer<'_>>,
+) -> Result<(), String> {
+    if !matches!(op, AuthOperation::PeerRaft(_))
+        && g.tls_enabled
+        && g.require_client_mtls
+        && peer_leaf.is_none()
+    {
+        return Err("client mTLS certificate required".to_string());
+    }
+    g.rbac.authorize(op, token, peer_leaf, g.tls_enabled)
 }
 
 fn handle_tcp_client(
-    mut stream: TcpStream,
+    raw_stream: TcpStream,
+    tls: Option<&TlsMaterial>,
     shared: Arc<(Mutex<NodeShared>, Condvar)>,
     peer_pool: PeerPool,
     stop: Arc<AtomicBool>,
 ) {
-    let _ = stream.set_nonblocking(false);
-    let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let _ = raw_stream.set_nonblocking(false);
+    let _ = raw_stream.set_nodelay(true);
+    let mut stream = match NodeStream::wrap_accepted(raw_stream, tls) {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    stream.set_timeouts(
+        Some(Duration::from_millis(500)),
+        Some(Duration::from_secs(5)),
+    );
+    let peer_leaf = stream.verified_peer_leaf().cloned();
 
     let mut idle_rounds = 0u32;
     while !stop.load(Ordering::Acquire) {
-        let req = match read_frame::<WireRequest>(&mut stream) {
-            Ok(r) => {
+        let req = match read_frame_or_idle::<_, WireRequest>(&mut stream) {
+            Ok(Some(r)) => {
                 idle_rounds = 0;
                 r
             }
-            Err(e)
-                if e.kind() == std::io::ErrorKind::WouldBlock
-                    || e.kind() == std::io::ErrorKind::TimedOut =>
-            {
+            Ok(None) => {
                 idle_rounds += 1;
                 if idle_rounds >= 120 {
                     break;
@@ -512,24 +1276,32 @@ fn handle_tcp_client(
                 let (lock, cv) = &*shared;
                 let action_res = {
                     let mut g = lock.lock().expect("node lock");
-                    if let Err(err) = check_auth(&g.cfg, &auth_token) {
+                    if let Err(err) = authorize_request(
+                        &g,
+                        AuthOperation::PeerRaft(from_node),
+                        &auth_token,
+                        peer_leaf.as_ref(),
+                    ) {
                         Err(err)
+                    } else if rpc_sender_id(&rpc) != from_node {
+                        Err("peer sender_id disagrees with from_node".to_string())
                     } else if let Some(ref fatal) = g.fatal_error {
                         Err(format!("node_halted: {fatal}"))
                     } else {
-                        let actions = g.raft.step(MonotonicClock.now_ms(), from_node, rpc);
-                        let out = process_actions(&mut g, actions, cv);
-                        Ok((
-                            g.cfg.node_id,
-                            g.cfg.auth_token.clone(),
-                            g.cfg.peers.clone(),
-                            out,
-                        ))
+                        match g.raft.try_step(MonotonicClock.now_ms(), from_node, rpc) {
+                            Ok(actions) => Ok(process_actions(&mut g, actions, cv)),
+                            Err(e) => {
+                                let msg = format!("raft persistence step error: {e}");
+                                g.fatal_error = Some(msg.clone());
+                                cv.notify_all();
+                                Err(msg)
+                            }
+                        }
                     }
                 };
                 match action_res {
-                    Ok((node_id, token, peers, outbound)) => {
-                        dispatch_outbound(node_id, &token, &peers, &peer_pool, outbound);
+                    Ok(outbound) => {
+                        dispatch_outbound(&peer_pool, outbound);
                         WireResponse::Ack
                     }
                     Err(err) => WireResponse::Simple {
@@ -542,7 +1314,9 @@ fn handle_tcp_client(
             WireRequest::ClusterStatus { auth_token } => {
                 let (lock, _) = &*shared;
                 let g = lock.lock().expect("node lock");
-                if let Err(err) = check_auth(&g.cfg, &auth_token) {
+                if let Err(err) =
+                    authorize_request(&g, AuthOperation::Read, &auth_token, peer_leaf.as_ref())
+                {
                     WireResponse::Simple {
                         ok: false,
                         error: Some(err),
@@ -557,7 +1331,7 @@ fn handle_tcp_client(
                     WireResponse::ClusterStatus {
                         node_id: g.cfg.node_id,
                         role: g.raft.role,
-                        term: g.raft.persistent.current_term,
+                        term: g.raft.current_term(),
                         commit_index: g.raft.commit_index,
                         last_applied: g.raft.last_applied,
                         leader_hint: g.raft.leader_hint,
@@ -579,6 +1353,7 @@ fn handle_tcp_client(
                 request_id,
                 payload_hash,
                 auth_token,
+                peer_leaf.as_ref(),
             ),
 
             WireRequest::Get {
@@ -593,6 +1368,7 @@ fn handle_tcp_client(
                 namespace,
                 key,
                 auth_token,
+                peer_leaf.as_ref(),
             ),
 
             WireRequest::BatchCommit {
@@ -613,58 +1389,27 @@ fn handle_tcp_client(
                     operations,
                 },
                 auth_token,
+                peer_leaf.as_ref(),
             ),
 
-            WireRequest::SnapshotExport { auth_token } => {
-                let (lock, _) = &*shared;
-                let g = lock.lock().expect("node lock");
-                if let Err(err) = check_auth(&g.cfg, &auth_token) {
-                    WireResponse::SnapshotExport {
-                        ok: false,
-                        entries: Vec::new(),
-                        digest: String::new(),
-                        error: Some(err),
-                    }
-                } else if let Some(ref fatal) = g.fatal_error {
-                    WireResponse::SnapshotExport {
-                        ok: false,
-                        entries: Vec::new(),
-                        digest: String::new(),
-                        error: Some(format!("node_halted: {fatal}")),
-                    }
-                } else {
-                    match g.txn.engine().scan(b"", None, MAX_SCAN_LIMIT) {
-                        Ok(items) => {
-                            if items.len() >= MAX_SCAN_LIMIT {
-                                WireResponse::SnapshotExport {
-                                    ok: false,
-                                    entries: Vec::new(),
-                                    digest: String::new(),
-                                    error: Some(format!(
-                                        "snapshot exceeds MAX_SCAN_LIMIT ({MAX_SCAN_LIMIT})"
-                                    )),
-                                }
-                            } else {
-                                let pairs: Vec<(Vec<u8>, Vec<u8>)> =
-                                    items.into_iter().map(|kv| (kv.key, kv.value)).collect();
-                                let digest = snapshot_digest(&pairs);
-                                WireResponse::SnapshotExport {
-                                    ok: true,
-                                    entries: pairs,
-                                    digest,
-                                    error: None,
-                                }
-                            }
-                        }
-                        Err(e) => WireResponse::SnapshotExport {
-                            ok: false,
-                            entries: Vec::new(),
-                            digest: String::new(),
-                            error: Some(e.to_string()),
-                        },
-                    }
-                }
-            }
+            WireRequest::SnapshotExport { auth_token } => handle_linearizable_snapshot_export(
+                &shared,
+                &peer_pool,
+                auth_token,
+                peer_leaf.as_ref(),
+            ),
+
+            WireRequest::SnapshotExportStream {
+                auth_token,
+                chunk_entries,
+            } => handle_linearizable_snapshot_export_stream(
+                &mut stream,
+                &shared,
+                &peer_pool,
+                auth_token,
+                peer_leaf.as_ref(),
+                chunk_entries.unwrap_or(1024),
+            ),
 
             WireRequest::SnapshotRestore {
                 entries,
@@ -673,15 +1418,36 @@ fn handle_tcp_client(
             } => {
                 let (lock, _) = &*shared;
                 let mut g = lock.lock().expect("node lock");
-                if let Err(err) = check_auth(&g.cfg, &auth_token) {
+                if let Err(err) =
+                    authorize_request(&g, AuthOperation::Admin, &auth_token, peer_leaf.as_ref())
+                {
                     WireResponse::Simple {
                         ok: false,
                         error: Some(err),
+                    }
+                } else if !g.cfg.peers.is_empty()
+                    || !g.cfg.peer_endpoints.is_empty()
+                    || !g.raft.cfg.peers.is_empty()
+                {
+                    WireResponse::Simple {
+                        ok: false,
+                        error: Some(
+                            "local SnapshotRestore is forbidden on active cluster members; use `quorum restore-cluster` for controlled offline recovery"
+                                .to_string(),
+                        ),
                     }
                 } else if let Some(ref fatal) = g.fatal_error {
                     WireResponse::Simple {
                         ok: false,
                         error: Some(format!("node_halted: {fatal}")),
+                    }
+                } else if g.raft.persistent.last_log_index() > 0 || g.raft.current_term() > 0 {
+                    WireResponse::Simple {
+                        ok: false,
+                        error: Some(
+                            "snapshot restore requires clean uninitialized Raft state (term=0, log empty)"
+                                .to_string(),
+                        ),
                     }
                 } else if g
                     .txn
@@ -707,6 +1473,11 @@ fn handle_tcp_client(
                         error: Some(
                             "snapshot contains invalid or unauthorized keyspace entry".to_string(),
                         ),
+                    }
+                } else if has_duplicate_keys(&entries) {
+                    WireResponse::Simple {
+                        ok: false,
+                        error: Some("snapshot contains duplicate key entries".to_string()),
                     }
                 } else if snapshot_digest(&entries) != expected_digest {
                     WireResponse::Simple {
@@ -753,16 +1524,18 @@ fn with_read_barrier<T, F>(
     shared: &Arc<(Mutex<NodeShared>, Condvar)>,
     peer_pool: &PeerPool,
     protocol_version: u16,
+    auth_op: AuthOperation,
     auth_token: Option<String>,
+    peer_leaf: Option<&rustls::pki_types::CertificateDer<'_>>,
     op: F,
 ) -> std::result::Result<(T, Option<NodeId>), (Option<NodeId>, String)>
 where
     F: FnOnce(&NodeShared) -> std::result::Result<T, String>,
 {
     let (lock, cv) = &**shared;
-    let (read_id, node_id, token, peers, outbound) = {
+    let (read_id, outbound) = {
         let mut g = lock.lock().expect("node lock");
-        if let Err(err) = check_auth(&g.cfg, &auth_token) {
+        if let Err(err) = authorize_request(&g, auth_op, &auth_token, peer_leaf) {
             return Err((None, err));
         }
         if let Some(ref fatal) = g.fatal_error {
@@ -775,16 +1548,7 @@ where
             ));
         }
         match g.raft.start_linearizable_read() {
-            Ok((rid, actions)) => {
-                let out = process_actions(&mut g, actions, cv);
-                (
-                    rid,
-                    g.cfg.node_id,
-                    g.cfg.auth_token.clone(),
-                    g.cfg.peers.clone(),
-                    out,
-                )
-            }
+            Ok((rid, actions)) => (rid, process_actions(&mut g, actions, cv)),
             Err(EngineError::NotLeader(hint)) => {
                 return Err((hint, "not_leader".to_string()));
             }
@@ -793,7 +1557,7 @@ where
             }
         }
     };
-    dispatch_outbound(node_id, &token, &peers, peer_pool, outbound);
+    dispatch_outbound(peer_pool, outbound);
 
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut g = lock.lock().expect("node lock");
@@ -829,12 +1593,21 @@ fn handle_txn_status(
     request_id: RequestId,
     payload_hash: quorum_core::txn::PayloadHash,
     auth_token: Option<String>,
+    peer_leaf: Option<&rustls::pki_types::CertificateDer<'_>>,
 ) -> WireResponse {
-    match with_read_barrier(shared, peer_pool, protocol_version, auth_token, |g| {
-        g.txn
-            .resolve_status(&request_id, &payload_hash, SystemClock.now_ms())
-            .map_err(|e| e.to_string())
-    }) {
+    match with_read_barrier(
+        shared,
+        peer_pool,
+        protocol_version,
+        AuthOperation::Read,
+        auth_token,
+        peer_leaf,
+        |g| {
+            g.txn
+                .resolve_status(&request_id, &payload_hash, SystemClock.now_ms())
+                .map_err(|e| e.to_string())
+        },
+    ) {
         Ok((status, leader_hint)) => WireResponse::Txn {
             ok: true,
             status: Some(status),
@@ -857,10 +1630,17 @@ fn handle_linearizable_get(
     namespace: String,
     key: Vec<u8>,
     auth_token: Option<String>,
+    peer_leaf: Option<&rustls::pki_types::CertificateDer<'_>>,
 ) -> WireResponse {
-    match with_read_barrier(shared, peer_pool, protocol_version, auth_token, |g| {
-        g.txn.get(&namespace, &key).map_err(|e| e.to_string())
-    }) {
+    match with_read_barrier(
+        shared,
+        peer_pool,
+        protocol_version,
+        AuthOperation::Read,
+        auth_token,
+        peer_leaf,
+        |g| g.txn.get(&namespace, &key).map_err(|e| e.to_string()),
+    ) {
         Ok((val, leader_hint)) => WireResponse::Get {
             ok: true,
             value: val,
@@ -882,12 +1662,13 @@ fn handle_batch_commit(
     protocol_version: u16,
     req: TxnRequest,
     auth_token: Option<String>,
+    peer_leaf: Option<&rustls::pki_types::CertificateDer<'_>>,
 ) -> WireResponse {
     let (lock, cv) = &**shared;
     let req_id = req.request_id.clone();
-    let (log_idx, proposed_term, node_id, token, peers, outbound) = {
+    let (log_idx, proposed_term, outbound) = {
         let mut g = lock.lock().expect("node lock");
-        if let Err(err) = check_auth(&g.cfg, &auth_token) {
+        if let Err(err) = authorize_request(&g, AuthOperation::Write, &auth_token, peer_leaf) {
             return WireResponse::Txn {
                 ok: false,
                 status: None,
@@ -919,15 +1700,23 @@ fn handle_batch_commit(
                 error: Some("not_leader".to_string()),
             };
         }
-        // Fast idempotency check for already-committed request IDs within retention.
+        if let Err(err) = g.txn.validate_request(&req, MAX_RAFT_TXN_OPS) {
+            return WireResponse::Txn {
+                ok: false,
+                status: None,
+                leader_hint: g.raft.leader_hint,
+                error: Some(err.to_string()),
+            };
+        }
+        // Fast idempotency check for previously recorded request IDs (committed or expired).
         match g
             .txn
-            .resolve_status(&req.request_id, &req.payload_hash, SystemClock.now_ms())
+            .check_existing_outcome(&req.request_id, &req.payload_hash, SystemClock.now_ms())
         {
-            Ok(RequestStatus::Committed { applied_sequence }) => {
+            Ok(Some(status)) => {
                 return WireResponse::Txn {
                     ok: true,
-                    status: Some(RequestStatus::Committed { applied_sequence }),
+                    status: Some(status),
                     leader_hint: g.raft.leader_hint,
                     error: None,
                 };
@@ -940,36 +1729,25 @@ fn handle_batch_commit(
                     error: Some(err.to_string()),
                 };
             }
-            Ok(_) => {}
+            Ok(None) => {}
         }
 
-        let cmd = match serde_json::to_vec(&ReplicatedCommand::Batch {
-            request: req,
-            proposed_at_ms: SystemClock.now_ms(),
-        }) {
+        let cmd = match encode_replicated_batch(&req, SystemClock.now_ms()) {
             Ok(b) => b,
             Err(e) => {
                 return WireResponse::Txn {
                     ok: false,
                     status: None,
                     leader_hint: g.raft.leader_hint,
-                    error: Some(e.to_string()),
+                    error: Some(e),
                 };
             }
         };
-        let p_term = g.raft.persistent.current_term;
+        let p_term = g.raft.current_term();
         match g.raft.propose(cmd) {
             Ok((idx, actions)) => {
                 g.waiting_proposals.insert(idx, (p_term, req_id.clone()));
-                let out = process_actions(&mut g, actions, cv);
-                (
-                    idx,
-                    p_term,
-                    g.cfg.node_id,
-                    g.cfg.auth_token.clone(),
-                    g.cfg.peers.clone(),
-                    out,
-                )
+                (idx, p_term, process_actions(&mut g, actions, cv))
             }
             Err(err) => {
                 return WireResponse::Txn {
@@ -981,7 +1759,7 @@ fn handle_batch_commit(
             }
         }
     };
-    dispatch_outbound(node_id, &token, &peers, peer_pool, outbound);
+    dispatch_outbound(peer_pool, outbound);
 
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut g = lock.lock().expect("node lock");
@@ -1017,7 +1795,7 @@ fn handle_batch_commit(
                 },
             };
         }
-        if !g.raft.is_leader() || g.raft.persistent.current_term != proposed_term {
+        if !g.raft.is_leader() || g.raft.current_term() != proposed_term {
             g.waiting_proposals.remove(&log_idx);
             g.committed_outcomes
                 .remove(&(log_idx, proposed_term, req_id));
@@ -1044,6 +1822,241 @@ fn handle_batch_commit(
             .wait_timeout(g, deadline.duration_since(now))
             .expect("node lock");
         g = next_g;
+    }
+}
+
+fn has_duplicate_keys(entries: &[(Vec<u8>, Vec<u8>)]) -> bool {
+    let mut seen = std::collections::HashSet::with_capacity(entries.len());
+    for (k, _) in entries {
+        if !seen.insert(k.as_slice()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn handle_linearizable_snapshot_export(
+    shared: &Arc<(Mutex<NodeShared>, Condvar)>,
+    peer_pool: &PeerPool,
+    auth_token: Option<String>,
+    peer_leaf: Option<&rustls::pki_types::CertificateDer<'_>>,
+) -> WireResponse {
+    let captured = with_read_barrier(
+        shared,
+        peer_pool,
+        WIRE_PROTOCOL_VERSION,
+        AuthOperation::Admin,
+        auth_token,
+        peer_leaf,
+        |g| {
+            g.txn
+                .engine()
+                .capture_immutable_snapshot_view()
+                .map_err(|e| e.to_string())
+        },
+    );
+    let (view, _) = match captured {
+        Ok(v) => v,
+        Err((_hint, err)) => {
+            return WireResponse::SnapshotExport {
+                ok: false,
+                entries: Vec::new(),
+                digest: String::new(),
+                error: Some(err),
+            };
+        }
+    };
+
+    let mut pairs = Vec::new();
+    let mut exceeded = false;
+    if let Err(e) = view.stream_entries(2048, |chunk| {
+        for (k, v) in chunk {
+            if k.starts_with(b"u:") || k.starts_with(b"o:") {
+                if pairs.len() >= MAX_SCAN_LIMIT {
+                    exceeded = true;
+                    return Err(EngineError::InvalidInput(format!(
+                        "snapshot exceeds MAX_SCAN_LIMIT ({MAX_SCAN_LIMIT}); use SnapshotExportStream"
+                    )));
+                }
+                pairs.push((k.clone(), v.clone()));
+            }
+        }
+        Ok(())
+    }) {
+        return WireResponse::SnapshotExport {
+            ok: false,
+            entries: Vec::new(),
+            digest: String::new(),
+            error: Some(e.to_string()),
+        };
+    }
+    if exceeded {
+        return WireResponse::SnapshotExport {
+            ok: false,
+            entries: Vec::new(),
+            digest: String::new(),
+            error: Some(format!(
+                "snapshot exceeds MAX_SCAN_LIMIT ({MAX_SCAN_LIMIT}); use SnapshotExportStream"
+            )),
+        };
+    }
+    let digest = snapshot_digest(&pairs);
+    WireResponse::SnapshotExport {
+        ok: true,
+        entries: pairs,
+        digest,
+        error: None,
+    }
+}
+
+fn handle_linearizable_snapshot_export_stream(
+    stream: &mut NodeStream,
+    shared: &Arc<(Mutex<NodeShared>, Condvar)>,
+    peer_pool: &PeerPool,
+    auth_token: Option<String>,
+    peer_leaf: Option<&rustls::pki_types::CertificateDer<'_>>,
+    chunk_entries: usize,
+) -> WireResponse {
+    let barrier = with_read_barrier(
+        shared,
+        peer_pool,
+        WIRE_PROTOCOL_VERSION,
+        AuthOperation::Admin,
+        auth_token,
+        peer_leaf,
+        |g| {
+            let view = g
+                .txn
+                .engine()
+                .capture_immutable_snapshot_view()
+                .map_err(|e| e.to_string())?;
+            Ok((
+                view,
+                g.cfg.cluster_id.clone(),
+                g.cfg.node_id,
+                g.raft.current_term(),
+                g.raft.commit_index,
+            ))
+        },
+    );
+    let ((view, cluster_id, leader_node_id, raft_term, read_index), _) = match barrier {
+        Ok(v) => v,
+        Err((_hint, err)) => {
+            return WireResponse::SnapshotExportChunk {
+                ok: false,
+                chunk_seq: 0,
+                entries: Vec::new(),
+                manifest: None,
+                done: true,
+                error: Some(err),
+            };
+        }
+    };
+
+    let chunk_cap = chunk_entries.clamp(1, 2048);
+    let mut seq = 0u64;
+    let mut entry_count = 0u64;
+    let mut crc = 0u32;
+    let mut hasher = Sha256Hasher::new();
+
+    let mut cur_chunk: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(chunk_cap);
+    let mut cur_bytes = 0usize;
+    let max_chunk_payload_bytes = 1024 * 1024; // stay safely under 8 MiB MAX_FRAME_BYTES
+
+    let stream_res = view.stream_entries(chunk_cap, |batch| {
+        for (k, v) in batch {
+            if !(k.starts_with(b"u:") || k.starts_with(b"o:")) {
+                continue;
+            }
+            let klen_b = (k.len() as u32).to_le_bytes();
+            let vlen_b = (v.len() as u32).to_le_bytes();
+            crc = crc32c::crc32c_append(crc, &klen_b);
+            crc = crc32c::crc32c_append(crc, k);
+            crc = crc32c::crc32c_append(crc, &vlen_b);
+            crc = crc32c::crc32c_append(crc, v);
+
+            hasher.update(&klen_b);
+            hasher.update(k);
+            hasher.update(&vlen_b);
+            hasher.update(v);
+            entry_count += 1;
+
+            let item_bytes = k.len() + v.len() + 32;
+            if !cur_chunk.is_empty()
+                && (cur_chunk.len() >= chunk_cap
+                    || cur_bytes + item_bytes > max_chunk_payload_bytes)
+            {
+                let out_entries = std::mem::replace(&mut cur_chunk, Vec::with_capacity(chunk_cap));
+                cur_bytes = 0;
+                seq += 1;
+                let frame = WireResponse::SnapshotExportChunk {
+                    ok: true,
+                    chunk_seq: seq,
+                    entries: out_entries,
+                    manifest: None,
+                    done: false,
+                    error: None,
+                };
+                write_frame(stream, &frame).map_err(|source| EngineError::Io {
+                    op: "write streaming export chunk",
+                    source,
+                })?;
+            }
+            cur_bytes += item_bytes;
+            cur_chunk.push((k.clone(), v.clone()));
+        }
+        Ok(())
+    });
+
+    if let Err(e) = stream_res {
+        return WireResponse::SnapshotExportChunk {
+            ok: false,
+            chunk_seq: seq,
+            entries: Vec::new(),
+            manifest: None,
+            done: true,
+            error: Some(e.to_string()),
+        };
+    }
+
+    if !cur_chunk.is_empty() {
+        seq += 1;
+        let frame = WireResponse::SnapshotExportChunk {
+            ok: true,
+            chunk_seq: seq,
+            entries: cur_chunk,
+            manifest: None,
+            done: false,
+            error: None,
+        };
+        if let Err(e) = write_frame(stream, &frame) {
+            return WireResponse::SnapshotExportChunk {
+                ok: false,
+                chunk_seq: seq,
+                entries: Vec::new(),
+                manifest: None,
+                done: true,
+                error: Some(e.to_string()),
+            };
+        }
+    }
+
+    let manifest = ExportManifest {
+        cluster_id,
+        leader_node_id,
+        raft_term,
+        read_index,
+        entry_count,
+        sha256_digest: hasher.finalize_hex(),
+        crc32c_digest: format!("{crc:08x}:{entry_count}"),
+    };
+    WireResponse::SnapshotExportChunk {
+        ok: true,
+        chunk_seq: seq + 1,
+        entries: Vec::new(),
+        manifest: Some(manifest),
+        done: true,
+        error: None,
     }
 }
 

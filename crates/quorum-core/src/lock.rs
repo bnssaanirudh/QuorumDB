@@ -17,7 +17,12 @@ pub struct DirLock {
 impl DirLock {
     /// Acquire an exclusive non-blocking lock on `<dir>/LOCK`.
     pub fn acquire(dir: &Path) -> Result<Self> {
-        let lock_path = dir.join("LOCK");
+        Self::acquire_named(dir, "LOCK")
+    }
+
+    /// Acquire an exclusive non-blocking lock on `<dir>/<name>`.
+    pub fn acquire_named(dir: &Path, name: &str) -> Result<Self> {
+        let lock_path = dir.join(name);
         let file = OpenOptions::new()
             .create(true)
             .read(true)
@@ -25,7 +30,7 @@ impl DirLock {
             .truncate(false)
             .open(&lock_path)
             .map_err(|source| EngineError::Io {
-                op: "open LOCK",
+                op: "open dir lock",
                 source,
             })?;
 
@@ -33,7 +38,7 @@ impl DirLock {
             Ok(()) => Ok(Self { file }),
             Err(err) if is_lock_contention(&err) => Err(EngineError::BusyLock),
             Err(source) => Err(EngineError::Io {
-                op: "try_lock_exclusive LOCK",
+                op: "try_lock_exclusive",
                 source,
             }),
         }

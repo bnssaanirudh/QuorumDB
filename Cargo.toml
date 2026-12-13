@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 authors = ["Badampudi Agasthya Anirudh"]
 license = "Apache-2.0"
@@ -25,3 +25,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 proptest = "1.5"
 tempfile = "3.14"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2.2"
+rustls-pki-types = "1.10"
+rustls-webpki = "0.103"
+rcgen = "0.13"

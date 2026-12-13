@@ -6,9 +6,11 @@ from dataclasses import dataclass
 import hashlib
 import json
 import socket
+import ssl
 import struct
 import time
 from typing import Optional
+import urllib.request
 import uuid
 
 WIRE_PROTOCOL_VERSION = 1
@@ -47,11 +49,31 @@ class QuorumClient:
         namespace: str = "default",
         auth_token: Optional[str] = None,
         timeout_sec: float = 3.0,
+        tls_ca_file: Optional[str] = None,
+        tls_cert_file: Optional[str] = None,
+        tls_key_file: Optional[str] = None,
+        tls_server_hostname: Optional[str] = None,
     ) -> None:
         self.endpoints = list(endpoints)
         self.namespace = namespace
         self.auth_token = auth_token
         self.timeout_sec = timeout_sec
+        self.tls_ca_file = tls_ca_file
+        self.tls_cert_file = tls_cert_file
+        self.tls_key_file = tls_key_file
+        self.tls_server_hostname = tls_server_hostname
+        self._ssl_ctx: Optional[ssl.SSLContext] = None
+        if tls_ca_file is not None or tls_cert_file is not None or tls_key_file is not None:
+            ctx = ssl.create_default_context(
+                ssl.Purpose.SERVER_AUTH,
+                cafile=tls_ca_file,
+            )
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            ctx.check_hostname = True
+            ctx.verify_mode = ssl.CERT_REQUIRED
+            if tls_cert_file is not None:
+                ctx.load_cert_chain(certfile=tls_cert_file, keyfile=tls_key_file)
+            self._ssl_ctx = ctx
         self._conns: dict[tuple[str, int], socket.socket] = {}
         self._preferred_endpoint: Optional[tuple[str, int]] = None
 
@@ -79,6 +101,16 @@ class QuorumClient:
             sock = socket.create_connection(ep, timeout=self.timeout_sec)
             sock.settimeout(self.timeout_sec)
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            if self._ssl_ctx is not None:
+                server_name = self.tls_server_hostname or host
+                try:
+                    sock = self._ssl_ctx.wrap_socket(sock, server_hostname=server_name)
+                except BaseException:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+                    raise
             self._conns[ep] = sock
         return sock
 
@@ -106,6 +138,9 @@ class QuorumClient:
                     raise ValueError(f"invalid response frame length {resp_len}")
                 body = self._recv_exact(sock, resp_len)
                 return json.loads(body.decode("utf-8"))
+            except ssl.SSLError:
+                self._drop_conn(host, port)
+                raise
             except (OSError, ConnectionError):
                 self._drop_conn(host, port)
                 if attempt == 1:
@@ -181,6 +216,8 @@ class QuorumClient:
                     simple = resp["Simple"]
                     if not simple.get("ok"):
                         raise RuntimeError(simple.get("error", "cluster_status rejected"))
+            except ssl.SSLError:
+                raise
             except OSError as exc:
                 out.append({"endpoint": f"{host}:{port}", "error": str(exc)})
         return out
@@ -218,9 +255,21 @@ class QuorumClient:
                         "commit_timeout",
                     }:
                         raise RuntimeError(last_err)
+                except ssl.SSLError:
+                    raise
                 except OSError as exc:
                     if self._preferred_endpoint == (host, port):
                         self._preferred_endpoint = None
                     last_err = str(exc)
             time.sleep(min(0.1 * (attempt + 1), 0.5))
         raise TimeoutError(f"exhausted {max_attempts} attempts: {last_err}")
+
+    def fetch_metrics(self, host: str, metrics_port: int) -> str:
+        """Fetch `/metrics` from a node HTTP endpoint with optional Bearer token auth."""
+        url = f"http://{host}:{metrics_port}/metrics"
+        headers = {}
+        if self.auth_token:
+            headers["Authorization"] = f"Bearer {self.auth_token}"
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+            return resp.read().decode("utf-8")

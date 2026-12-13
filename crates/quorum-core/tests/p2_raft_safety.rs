@@ -71,7 +71,9 @@ impl MiniNet {
                         .unwrap()
                         .push((read_id, read_index));
                 }
-                RaftAction::PersistState => {}
+                RaftAction::PersistState
+                | RaftAction::SendSnapshotChunk { .. }
+                | RaftAction::StageSnapshotChunk { .. } => {}
             }
         }
     }

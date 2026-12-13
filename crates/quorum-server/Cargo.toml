@@ -14,10 +14,16 @@ path = "src/main.rs"
 clap.workspace = true
 crc32c.workspace = true
 quorum-core = { path = "../quorum-core" }
+rustls.workspace = true
+rustls-pemfile.workspace = true
+rustls-pki-types.workspace = true
+rustls-webpki.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+quorum-sim = { path = "../quorum-sim" }
+rcgen.workspace = true
 tempfile.workspace = true
