@@ -494,3 +494,124 @@ fn crash_between_raft_snapshot_anchor_and_engine_install_recovers_cleanly_on_res
     );
     handle.shutdown();
 }
+
+#[test]
+fn large_multi_chunk_install_snapshot_converges_under_continuous_writes() {
+    let tmp = tempdir().unwrap();
+    let a1 = free_addr();
+    let a2 = free_addr();
+    let a3 = free_addr();
+    let m1 = free_addr();
+    let m2 = free_addr();
+    let m3 = free_addr();
+    let all = [(1u64, a1), (2u64, a2), (3u64, a3)];
+    let metrics_map = HashMap::from([(1u64, m1), (2u64, m2), (3u64, m3)]);
+
+    let mut nodes: HashMap<u64, ServerHandle> = HashMap::new();
+    for &(id, addr) in &all {
+        nodes.insert(
+            id,
+            start_cluster_member(
+                id,
+                addr,
+                metrics_map[&id],
+                &all,
+                tmp.path().join(format!("n{id}")),
+                12,
+            ),
+        );
+    }
+
+    // Commit initial key and shut down follower 3.
+    commit_put(&[a1, a2, a3], "mc-init", b"big-0", b"seed");
+    nodes.remove(&3).unwrap().shutdown();
+
+    // Commit 36 x 200 KiB (~7.2 MiB, >28 sequential 256 KiB InstallSnapshot chunks) on majority {1, 2}.
+    let majority_addrs = [a1, a2];
+    let payload = vec![b'X'; 200 * 1024];
+    for i in 1..=36u64 {
+        let mut p = payload.clone();
+        p[0..8].copy_from_slice(&i.to_le_bytes());
+        commit_put(
+            &majority_addrs,
+            &format!("mc-{i}"),
+            format!("big-{i:03}").as_bytes(),
+            &p,
+        );
+    }
+
+    // Ensure leader compacted log history into >= 6 MiB QSNP snapshot.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut compacted = false;
+    while Instant::now() < deadline {
+        let met1 = scrape_metrics(m1);
+        let met2 = scrape_metrics(m2);
+        if met1.get("quorum_raft_first_index").copied().unwrap_or(1) > 15
+            && met2.get("quorum_raft_first_index").copied().unwrap_or(1) > 15
+            && met1
+                .get("quorum_compaction_last_snapshot_bytes")
+                .copied()
+                .unwrap_or(0)
+                >= 6 * 1024 * 1024
+        {
+            compacted = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        compacted,
+        "majority failed to produce >= 6 MiB snapshot for multi-chunk InstallSnapshot test"
+    );
+
+    // Restart lagging follower 3 AND continue writing while >28 snapshot chunks stream across heartbeat ticks.
+    nodes.insert(
+        3,
+        start_cluster_member(3, a3, m3, &all, tmp.path().join("n3"), 12),
+    );
+    for tail in 37..=44u64 {
+        commit_put(
+            &majority_addrs,
+            &format!("mc-tail-{tail}"),
+            format!("big-{tail:03}").as_bytes(),
+            b"tail-live-write",
+        );
+    }
+
+    let sync_deadline = Instant::now() + Duration::from_secs(20);
+    let mut n3_caught_up = false;
+    while Instant::now() < sync_deadline {
+        let met3 = scrape_metrics(m3);
+        let installed = met3
+            .get("quorum_snapshots_installed_total")
+            .copied()
+            .unwrap_or(0);
+        let applied3 = met3.get("quorum_last_applied").copied().unwrap_or(0);
+        if installed >= 1 && applied3 >= 45 {
+            n3_caught_up = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        n3_caught_up,
+        "lagging follower failed multi-chunk >= 6 MiB InstallSnapshot catch-up under continuous writes: {:?}",
+        scrape_metrics(m3)
+    );
+
+    // Verify large payload & post-snapshot tail writes via linearizable ReadIndex.
+    assert_eq!(
+        linearizable_get(&[a1, a2, a3], b"big-036")
+            .expect("big-036 present")
+            .len(),
+        200 * 1024
+    );
+    assert_eq!(
+        linearizable_get(&[a1, a2, a3], b"big-044"),
+        Some(b"tail-live-write".to_vec())
+    );
+
+    for (_, h) in nodes {
+        h.shutdown();
+    }
+}

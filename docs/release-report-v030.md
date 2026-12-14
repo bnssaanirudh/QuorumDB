@@ -11,13 +11,13 @@ All Rust, Python SDK, Axum Gateway, and Studio verification steps are executed a
 |---|---|---|---|
 | **Formatting & Strict Clippy** | `cargo fmt --all -- --check` & `cargo clippy --workspace --all-targets --all-features -- -D warnings` | PASS (0 warnings) | `artifacts/release/v030_verification.json` |
 | **Segmented Raft Persistence & Migration** | `cargo test -p quorum-core --test m4_raft_persistence --locked` | PASS (10/10) | `artifacts/persistence/raft_persistence_v030.json` |
-| **Snapshots, Compaction & InstallSnapshot** | `cargo test -p quorum-server --test b06_snapshots_and_recovery --locked` | PASS (3/3) | `artifacts/snapshots/snapshot_and_export_v030.json` |
+| **Snapshots, Compaction & InstallSnapshot** | `cargo test -p quorum-server --test b06_snapshots_and_recovery --locked` | PASS (4/4, incl. `>= 6 MiB` `>28-chunk` live cluster catch-up) | `artifacts/snapshots/snapshot_and_export_v030.json` |
 | **Disaster Recovery & Linearizable Export** | `cargo test -p quorum-server --test c03_d03_recovery_and_export --locked` | PASS (2/2) | `artifacts/snapshots/snapshot_and_export_v030.json` |
 | **Linearizability Checker & Fault Sim** | `cargo test -p quorum-server --test e03_linearizability_history --locked` & `cargo test -p quorum-sim --locked` | PASS (1/1 & 4/4) | `artifacts/correctness/linearizability_history_v030.json` |
 | **Static Membership (1, 3, 5)** | `cargo test -p quorum-server --test f04_static_membership --locked` | PASS (2/2) | `artifacts/consensus/consensus_and_membership_v030.json` |
 | **Rustls TLS/mTLS & RBAC** | `cargo test -p quorum-server --test g05_tls_and_rbac --locked` | PASS (1/1) | `artifacts/security/security_verification_v030.json` |
 | **Axum REST/SSE Gateway E2E** | `cargo test -p quorum-gateway --locked` | PASS (1/1) | `artifacts/security/security_verification_v030.json` |
-| **Full Workspace Suite** | `cargo test --workspace --all-features --locked` | PASS (52/52) | `artifacts/release/v030_verification.json` |
+| **Full Workspace Suite** | `cargo test --workspace --all-features --locked` | PASS (53/53) | `artifacts/release/v030_verification.json` |
 | **RustSec Dependency Audit** | `cargo audit --deny warnings` | PASS (0 warnings across 164 deps) | `artifacts/security/security_verification_v030.json` |
 | **Python SDK Unit + mTLS Failover** | `python3 -m unittest discover -s sdk/python/tests -v` & `python3 scripts/test_python_sdk_cluster.py` | PASS (4/4 & live E2E) | `artifacts/security/security_verification_v030.json` |
 | **TypeScript SDK (`@quorumdb/client`)** | `cd sdk/typescript && npm run typecheck && npm run build && npm test` | PASS (4/4 Vitest) | CI & local build |
@@ -25,9 +25,9 @@ All Rust, Python SDK, Axum Gateway, and Studio verification steps are executed a
 | **Developer Edition & Live Control Plane** | `python3 scripts/test_live_control_plane.py` & `python3 scripts/test_studio_and_dev_edition.py` | PASS | `artifacts/deployment/deployment_verification_v030.json` |
 | **Cluster CLI (`quorum cluster`)** | `quorum cluster {health,put,get,scan,delete}` vs 3-node mTLS | PASS | Local mTLS E2E run |
 | **Initial 1-Hour Fault Campaign (`I06`)** | `scripts/run_1h_reliability.py` (`3,601.37 s`, pre-fix) | **FAILED (`passed: false`) — CAUGHT 2 BUGS** (`245,399` commits, `0` conservation/WG/ledger oracle failures, **1** `rest_oracle_mismatches` on `TimeoutError`; `10/19` rounds `caught_up: false` starting at round 5 [`5,6,7,9,12,13,15,17,18,19`]) | `artifacts/correctness/sustained_1h_reliability_v030.json` |
-| **Post-Fix Sustained Verification (`I06`)** | `scripts/run_1h_reliability.py --duration-sec 90` + `raft.rs` heartbeat unit test | PASS (`90.79 s`, `6,478` commits, `34` compactions, `2` `~1.23 MB` snapshot installs, `3/3` caught-up recover, `0` mismatches; note: 1h >25 MiB regime not re-run) | `artifacts/correctness/sustained_reliability_postfix_v030.json` |
+| **Post-Fix Sustained Verification (`I06`)** | `scripts/run_1h_reliability.py --duration-sec 90` + `b06` `>= 6 MiB` multi-chunk live test + `raft.rs` unit test | PASS (`90.79 s`, `6,478` commits, `34` compactions, `3/3` caught-up recover, `0` mismatches; plus `>= 6 MiB` `>28-chunk` live write catch-up; note: full 1h `>25 MiB` run not repeated post-patch) | `artifacts/correctness/sustained_reliability_postfix_v030.json` |
 | **Docker Compose Static Config** | `docker compose --env-file infra/.env.example -f infra/docker-compose.yml config --quiet` | PASS (CI) | `artifacts/deployment/deployment_verification_v030.json` |
-| **Live Docker Daemon Runtime (`H03`)** | `docker ps` | **BLOCKED locally** (Docker Desktop Engine pipe offline; validated in CI `docker-verify`) | `artifacts/deployment/deployment_verification_v030.json` |
+| **Live Docker Daemon Runtime (`H03`)** | `ci.yml` `docker-verify` (`ubuntu-latest`) | **PASS in CI** (`run 49131952480`, live 3-node mTLS + gateway failover); **BLOCKED locally** (Docker Desktop offline) | `artifacts/deployment/deployment_verification_v030.json` |
 
 ## 2. Key Architectural Changes Since v0.2.0
 

@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass
 import hashlib
 import json
 import socket
 import ssl
 import struct
 import time
-from typing import Optional
 import urllib.request
 import uuid
+from dataclasses import dataclass
 
 WIRE_PROTOCOL_VERSION = 1
 MAX_FRAME_BYTES = 8 * 1024 * 1024
@@ -22,7 +21,7 @@ MAX_FRAME_BYTES = 8 * 1024 * 1024
 class WriteOp:
     kind: str  # "put" | "delete"
     key: bytes
-    value: Optional[bytes] = None
+    value: bytes | None = None
 
     def to_wire(self) -> dict:
         if self.kind == "put":
@@ -48,12 +47,12 @@ class QuorumClient:
         self,
         endpoints: list[tuple[str, int]],
         namespace: str = "default",
-        auth_token: Optional[str] = None,
+        auth_token: str | None = None,
         timeout_sec: float = 3.0,
-        tls_ca_file: Optional[str] = None,
-        tls_cert_file: Optional[str] = None,
-        tls_key_file: Optional[str] = None,
-        tls_server_hostname: Optional[str] = None,
+        tls_ca_file: str | None = None,
+        tls_cert_file: str | None = None,
+        tls_key_file: str | None = None,
+        tls_server_hostname: str | None = None,
     ) -> None:
         self.endpoints = list(endpoints)
         self.namespace = namespace
@@ -63,7 +62,7 @@ class QuorumClient:
         self.tls_cert_file = tls_cert_file
         self.tls_key_file = tls_key_file
         self.tls_server_hostname = tls_server_hostname
-        self._ssl_ctx: Optional[ssl.SSLContext] = None
+        self._ssl_ctx: ssl.SSLContext | None = None
         if tls_ca_file is not None or tls_cert_file is not None or tls_key_file is not None:
             ctx = ssl.create_default_context(
                 ssl.Purpose.SERVER_AUTH,
@@ -76,7 +75,7 @@ class QuorumClient:
                 ctx.load_cert_chain(certfile=tls_cert_file, keyfile=tls_key_file)
             self._ssl_ctx = ctx
         self._conns: dict[tuple[str, int], socket.socket] = {}
-        self._preferred_endpoint: Optional[tuple[str, int]] = None
+        self._preferred_endpoint: tuple[str, int] | None = None
 
     def close(self) -> None:
         for sock in self._conns.values():
@@ -86,7 +85,7 @@ class QuorumClient:
                 pass
         self._conns.clear()
 
-    def __enter__(self) -> "QuorumClient":
+    def __enter__(self) -> QuorumClient:  # noqa: PYI034
         return self
 
     def __exit__(self, *_args: object) -> None:
@@ -161,7 +160,7 @@ class QuorumClient:
     def batch_commit(
         self,
         ops: list[WriteOp],
-        request_id: Optional[str] = None,
+        request_id: str | None = None,
         max_attempts: int = 10,
     ) -> dict:
         rid = request_id or str(uuid.uuid4())
@@ -179,7 +178,7 @@ class QuorumClient:
         }
         return self._retry_across_endpoints(msg, max_attempts)
 
-    def get(self, key: bytes, max_attempts: int = 10) -> Optional[bytes]:
+    def get(self, key: bytes, max_attempts: int = 10) -> bytes | None:
         msg = {
             "Get": {
                 "protocol_version": WIRE_PROTOCOL_VERSION,
@@ -198,7 +197,7 @@ class QuorumClient:
     def scan_prefix(
         self,
         prefix: bytes = b"",
-        start_after: Optional[bytes] = None,
+        start_after: bytes | None = None,
         limit: int = 100,
         max_attempts: int = 10,
     ) -> tuple[list[tuple[bytes, bytes]], bool]:
@@ -266,7 +265,7 @@ class QuorumClient:
                     if resp == "Ack":
                         return {"Ack": None}
                     if not isinstance(resp, dict):
-                        raise RuntimeError(f"unexpected wire response: {resp!r}")
+                        raise RuntimeError(f"unexpected wire response: {resp!r}")  # noqa: TRY004
                     body = next(iter(resp.values()))
                     if not isinstance(body, dict):
                         return resp

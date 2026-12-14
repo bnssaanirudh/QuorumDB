@@ -16,12 +16,38 @@
   async function syncOverviewApi() {
     try {
       const res = await fetch("/api/overview", { cache: "no-store" });
-      if (!res.ok) return;
-      const payload = await res.json();
-      if (payload) {
-        liveData = payload;
-        logTrace("Loaded recorded benchmark and campaign JSON from /api/overview.");
-        renderExplorer(document.querySelector(".exp-tab.active")?.dataset.tab || "replicated");
+      if (res.ok) {
+        const payload = await res.json();
+        if (payload) {
+          liveData = payload;
+          logTrace("Loaded recorded benchmark and campaign JSON from /api/overview.");
+          renderExplorer(document.querySelector(".exp-tab.active")?.dataset.tab || "replicated");
+          return;
+        }
+      }
+      // Fallback when hosted directly by Rust quorum-gateway (/v1/evidence)
+      const evRes = await fetch("/v1/evidence", { cache: "no-store" });
+      if (evRes.ok) {
+        const ev = await evRes.json();
+        const d = ev?.data || {};
+        if (ev?.available) {
+          liveData = {
+            replicated_v3: d.replicated_vs_etcd,
+            rocksdb_v3: d.storage_vs_rocksdb,
+            campaign: d.sim_fault_campaign
+              ? { available: true, summaries: d.sim_fault_campaign.strategy_summary || [] }
+              : null,
+            sustained_reliability: d.sustained_reliability,
+            datasets: {
+              sec: d.sec_edgar,
+              twitter1m: d.twitter_1m,
+              dr_live_demo: d.dr_live_demo,
+            },
+          };
+          logTrace("Loaded verified artifact evidence JSON from /v1/evidence.");
+          renderExplorer(document.querySelector(".exp-tab.active")?.dataset.tab || "replicated");
+          return;
+        }
       }
     } catch {
       liveData = null;

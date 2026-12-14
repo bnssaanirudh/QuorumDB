@@ -1793,10 +1793,16 @@ async fn handle_evidence(State(st): State<AppState>) -> Response {
     };
     let manifest = read_json("manifests/campaign_manifest_v030.json");
     let rel1h = read_json("correctness/sustained_1h_reliability_v030.json");
+    let rel_postfix = read_json("correctness/sustained_reliability_postfix_v030.json");
+    let rel20s = read_json("correctness/sustained_reliability_v030.json");
     let bench_etcd = read_json("benchmarks/replicated_vs_etcd_v030.json");
     let bench_rocks = read_json("benchmarks/storage_vs_rocksdb_v030.json");
+    let sec_edgar = read_json("benchmarks/sec_edgar_v030.json");
+    let twitter_1m = read_json("benchmarks/twitter_1m_v030.json");
+    let dr_live = read_json("snapshots/dr_live_demo_v030.json");
     let sim = read_json("fault_campaigns/sim_fault_campaign_v030.json");
-    let available = !manifest.is_null() || !rel1h.is_null() || !bench_etcd.is_null();
+    let available =
+        !manifest.is_null() || !rel1h.is_null() || !rel_postfix.is_null() || !bench_etcd.is_null();
     json_ok(
         json!({
             "ok": true,
@@ -1804,8 +1810,13 @@ async fn handle_evidence(State(st): State<AppState>) -> Response {
             "data": {
                 "campaign_manifest": manifest,
                 "sustained_1h_reliability": rel1h,
+                "sustained_reliability_postfix": rel_postfix,
+                "sustained_reliability": rel20s,
                 "replicated_vs_etcd": bench_etcd,
                 "storage_vs_rocksdb": bench_rocks,
+                "sec_edgar": sec_edgar,
+                "twitter_1m": twitter_1m,
+                "dr_live_demo": dr_live,
                 "sim_fault_campaign": sim,
             }
         }),
