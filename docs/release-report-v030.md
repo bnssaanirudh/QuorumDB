@@ -21,7 +21,7 @@ All Rust, Python SDK, Axum Gateway, and Studio verification steps are executed a
 | **RustSec Dependency Audit** | `cargo audit --deny warnings` | PASS (0 warnings across 164 deps) | `artifacts/security/security_verification_v030.json` |
 | **Python SDK Unit + mTLS Failover** | `python3 -m unittest discover -s sdk/python/tests -v` & `python3 scripts/test_python_sdk_cluster.py` | PASS (4/4 & live E2E) | `artifacts/security/security_verification_v030.json` |
 | **TypeScript SDK (`@quorumdb/client`)** | `cd sdk/typescript && npm run typecheck && npm run build && npm test` | PASS (4/4 Vitest) | CI & local build |
-| **QuorumDB Studio UI + Live Browser E2E** | `cd studio-src && npm test && npm run build && npx playwright test` | PASS (3/3 Vitest, 1/1 Chrome E2E) | `artifacts/studio_*.png` |
+| **QuorumDB Studio UI + Live Browser E2E** | `cd studio-src && npm test && npm run build && npx playwright test` | PASS (3/3 Vitest, 1/1 Chrome E2E incl. reload CSRF + live leader kill failover) | `artifacts/studio_*.png` |
 | **Developer Edition & Live Control Plane** | `python3 scripts/test_live_control_plane.py` & `python3 scripts/test_studio_and_dev_edition.py` | PASS | `artifacts/deployment/deployment_verification_v030.json` |
 | **Cluster CLI (`quorum cluster`)** | `quorum cluster {health,put,get,scan,delete}` vs 3-node mTLS | PASS | Local mTLS E2E run |
 | **Initial 1-Hour Fault Campaign (`I06`)** | `scripts/run_1h_reliability.py` (`3,601.37 s`, pre-fix) | **FAILED (`passed: false`) — CAUGHT 2 BUGS** (`245,399` commits, `0` conservation/WG/ledger oracle failures, **1** `rest_oracle_mismatches` on `TimeoutError`; `10/19` rounds `caught_up: false` starting at round 5 [`5,6,7,9,12,13,15,17,18,19`]) | `artifacts/correctness/sustained_1h_reliability_v030.json` |

@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 
 test("live QuorumDB Studio browser-to-cluster E2E workflow & screenshots", async ({ page }) => {
@@ -7,9 +8,11 @@ test("live QuorumDB Studio browser-to-cluster E2E workflow & screenshots", async
     return;
   }
 
-  // 1. Public Website + Docs Search + Evidence Center
+  // 1. Public Website + Docs Search + Evidence Center (/v1/evidence fallback)
   await page.goto("/");
   await expect(page.getByRole("link", { name: /Launch Studio/i })).toBeVisible();
+  await expect(page.locator("#evidenceStatusBadge")).toContainText("VERIFIED ARTIFACTS LOADED");
+  await expect(page.locator("#explorerBody")).toContainText("etcd 3.7.4");
   await page.locator("#docsSearchInput").fill("RequestId");
   await expect(page.locator("#docsSearchGrid")).toContainText("Consistency & Batch Semantics");
 
@@ -67,4 +70,26 @@ test("live QuorumDB Studio browser-to-cluster E2E workflow & screenshots", async
   await page.getByRole("button", { name: "Cluster & Consensus" }).click();
   await expect(page.getByText("Cluster Topology & Consensus Inspector")).toBeVisible();
   await page.screenshot({ path: "../artifacts/studio_topology.png", fullPage: false });
+
+  // 8. Live Leader Failover E2E inside Browser (when QDB_FAILOVER_TRIGGER_FILE is provided)
+  const triggerFile = process.env.QDB_FAILOVER_TRIGGER_FILE;
+  if (triggerFile) {
+    await page.getByRole("button", { name: "Overview" }).click();
+    await expect(page.getByText(/3\/3 reachable/)).toBeVisible();
+    writeFileSync(triggerFile, "kill-leader", "utf-8");
+
+    // SSE pushes degraded-but-quorum state (2/3 reachable, 1 Offline, new leader elected)
+    await expect(page.getByText(/2\/3 reachable/)).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText(/Offline/)).toBeVisible({ timeout: 10_000 });
+    await page.screenshot({ path: "../artifacts/studio_failover_live.png", fullPage: false });
+
+    // Continue writes & reads seamlessly in Data Explorer while 1 node is down
+    await page.getByRole("button", { name: "Data Explorer" }).click();
+    await page.getByRole("button", { name: "New", exact: true }).click();
+    await page.getByPlaceholder("record:key").fill("e2e:post_failover");
+    await page.locator("textarea").fill("survived-leader-kill");
+    await page.getByRole("button", { name: /Put \(Replicated Commit\)/i }).click();
+    await expect(page.getByText("e2e:post_failover")).toBeVisible();
+    await expect(page.getByText("e2e:reload_csrf")).toBeVisible();
+  }
 });
