@@ -262,6 +262,9 @@ class QuorumUiHandler(SimpleHTTPRequestHandler):
         if path == "/api/overview":
             self._send_json(200, build_overview_payload())
             return
+        if path == "/v1/evidence":
+            self._send_json(200, {"ok": True, "available": False, "use_api_overview": True})
+            return
         if path == "/api/live/cluster":
             self._send_json(200, query_live_cluster(self.control_cfg, self._bearer_token()))
             return

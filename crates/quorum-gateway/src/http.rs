@@ -1801,6 +1801,11 @@ async fn handle_evidence(State(st): State<AppState>) -> Response {
     let twitter_1m = read_json("benchmarks/twitter_1m_v030.json");
     let dr_live = read_json("snapshots/dr_live_demo_v030.json");
     let sim = read_json("fault_campaigns/sim_fault_campaign_v030.json");
+    let release_report = root
+        .parent()
+        .map(|p| p.join("docs/release-report-v030.md"))
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .filter(|s| s.len() <= 256 * 1024);
     let available =
         !manifest.is_null() || !rel1h.is_null() || !rel_postfix.is_null() || !bench_etcd.is_null();
     json_ok(
@@ -1818,6 +1823,7 @@ async fn handle_evidence(State(st): State<AppState>) -> Response {
                 "twitter_1m": twitter_1m,
                 "dr_live_demo": dr_live,
                 "sim_fault_campaign": sim,
+                "release_report_markdown": release_report,
             }
         }),
         &corr,
