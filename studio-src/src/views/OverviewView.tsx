@@ -91,6 +91,18 @@ export function OverviewView({
   const totalCompactions = promAvailable
     ? up.reduce((s, n) => s + (n.metrics?.quorum_compactions_total ?? 0), 0)
     : null;
+  const totalLsmCompactions = promAvailable
+    ? up.reduce((s, n) => s + (n.metrics?.quorum_lsm_compactions_total ?? 0), 0)
+    : null;
+  const totalRpcs = promAvailable
+    ? up.reduce((s, n) => s + (n.metrics?.quorum_rpc_requests_total ?? 0), 0)
+    : null;
+  const totalRpcErrors = promAvailable
+    ? up.reduce((s, n) => s + (n.metrics?.quorum_rpc_errors_total ?? 0), 0)
+    : null;
+  const maxCommitLatMs = promAvailable
+    ? Math.max(0, ...up.map((n) => n.metrics?.quorum_write_commit_latency_max_ms ?? 0))
+    : null;
 
   const tsLabel = cluster?.sample_ts_ms
     ? new Date(cluster.sample_ts_ms).toLocaleTimeString()
@@ -165,7 +177,8 @@ export function OverviewView({
             {totalRaftLog !== null ? `${(totalRaftLog / 1024).toFixed(1)} KiB` : "Admin Token Required"}
           </div>
           <div className="mt-1 font-mono text-xs text-slate-400">
-            Compactions: {totalCompactions !== null ? totalCompactions : "Unavailable"}
+            Compactions: {totalCompactions !== null ? `${totalCompactions} Raft · ${totalLsmCompactions ?? 0} LSM` : "Unavailable"}
+            {totalRpcs !== null ? ` · RPCs ${totalRpcs} (errs ${totalRpcErrors ?? 0}, max ${maxCommitLatMs ?? 0}ms)` : ""}
           </div>
         </div>
       </div>

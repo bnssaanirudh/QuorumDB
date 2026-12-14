@@ -622,3 +622,62 @@ fn large_multi_chunk_install_snapshot_converges_under_continuous_writes() {
         h.shutdown();
     }
 }
+
+#[test]
+fn lsm_auto_compaction_and_operational_prometheus_metrics() {
+    let tmp = tempdir().unwrap();
+    let a1 = free_addr();
+    let m1 = free_addr();
+    let handle = start_node(ServerConfig {
+        node_id: 1,
+        listen_addr: a1,
+        metrics_addr: Some(m1),
+        peers: HashMap::new(),
+        data_dir: tmp.path().join("n1"),
+        election_timeout_ms: 150,
+        auth_token: Some("tok-b06".to_string()),
+        cluster_id: "lsm-prom-c".to_string(),
+        raft_compaction_threshold_entries: 0,
+        raft_compaction_threshold_bytes: 0,
+        lsm_compaction_threshold_sstables: 4,
+        lsm_wal_flush_bytes: 1024,
+        ..Default::default()
+    })
+    .unwrap();
+
+    // Commit 12 x 2 KiB batches (>1 KiB WAL threshold each -> auto-flush -> crosses 4 SSTable threshold -> LSM auto-compact).
+    let val = vec![b'A'; 2048];
+    for i in 0..12u64 {
+        commit_put(
+            &[a1],
+            &format!("lsm-req-{i}"),
+            format!("lk-{i:02}").as_bytes(),
+            &val,
+        );
+        std::thread::sleep(Duration::from_millis(60));
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut compacted = false;
+    let mut last_metrics = HashMap::new();
+    while Instant::now() < deadline {
+        let m = scrape_metrics(m1);
+        let lsm_comp = m.get("quorum_lsm_compactions_total").copied().unwrap_or(0);
+        let sst = m.get("quorum_sstable_count").copied().unwrap_or(99);
+        let rpcs = m.get("quorum_rpc_requests_total").copied().unwrap_or(0);
+        let commits = m.get("quorum_write_commits_total").copied().unwrap_or(0);
+        let elections = m.get("quorum_raft_elections_total").copied().unwrap_or(0);
+        last_metrics = m;
+        if lsm_comp >= 1 && sst < 4 && rpcs >= 12 && commits >= 12 && elections >= 1 {
+            compacted = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        compacted,
+        "expected automatic LSM compaction + operational Prometheus metrics, got {last_metrics:?}"
+    );
+    assert_eq!(linearizable_get(&[a1], b"lk-11"), Some(val));
+    handle.shutdown();
+}

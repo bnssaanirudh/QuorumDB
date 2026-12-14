@@ -66,6 +66,12 @@ struct Args {
     raft_compact_entries: u64,
     #[arg(long, default_value_t = 8 * 1024 * 1024)]
     raft_compact_bytes: u64,
+    /// Trigger automatic LSM SSTable compaction when active SSTable count reaches this threshold (0 = disable).
+    #[arg(long, default_value_t = 8)]
+    lsm_compact_sstables: usize,
+    /// Flush LSM memtable to SSTable automatically when WAL exceeds this many bytes (0 = disable).
+    #[arg(long, default_value_t = 4 * 1024 * 1024)]
+    lsm_wal_flush_bytes: u64,
 }
 
 fn env_csv_list(name: &str) -> Vec<String> {
@@ -176,6 +182,8 @@ fn main() -> ExitCode {
         max_segment_bytes: args.max_segment_bytes,
         raft_compaction_threshold_entries: args.raft_compact_entries,
         raft_compaction_threshold_bytes: args.raft_compact_bytes,
+        lsm_compaction_threshold_sstables: args.lsm_compact_sstables,
+        lsm_wal_flush_bytes: args.lsm_wal_flush_bytes,
     };
 
     let handle = match start_node(cfg) {

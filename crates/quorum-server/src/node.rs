@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -194,6 +194,8 @@ pub struct ServerConfig {
     pub max_segment_bytes: u64,
     pub raft_compaction_threshold_entries: u64,
     pub raft_compaction_threshold_bytes: u64,
+    pub lsm_compaction_threshold_sstables: usize,
+    pub lsm_wal_flush_bytes: u64,
 }
 
 impl std::fmt::Debug for ServerConfig {
@@ -254,6 +256,40 @@ impl Default for ServerConfig {
             max_segment_bytes: 16 * 1024 * 1024,
             raft_compaction_threshold_entries: 10_000,
             raft_compaction_threshold_bytes: 8 * 1024 * 1024,
+            lsm_compaction_threshold_sstables: 8,
+            lsm_wal_flush_bytes: 4 * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct OperationalMetrics {
+    rpc_requests_total: AtomicU64,
+    rpc_errors_total: AtomicU64,
+    write_commits_total: AtomicU64,
+    write_commit_latency_sum_ms: AtomicU64,
+    write_commit_latency_max_ms: AtomicU64,
+    raft_elections_total: AtomicU64,
+    lsm_compactions_total: AtomicU64,
+    last_lsm_compaction_ms: AtomicU64,
+}
+
+impl OperationalMetrics {
+    fn record_write_commit(&self, latency_ms: u64) {
+        self.write_commits_total.fetch_add(1, Ordering::Relaxed);
+        self.write_commit_latency_sum_ms
+            .fetch_add(latency_ms, Ordering::Relaxed);
+        let mut cur = self.write_commit_latency_max_ms.load(Ordering::Relaxed);
+        while latency_ms > cur {
+            match self.write_commit_latency_max_ms.compare_exchange_weak(
+                cur,
+                latency_ms,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => cur = actual,
+            }
         }
     }
 }
@@ -281,6 +317,7 @@ struct NodeShared {
     snapshot_staging: Option<SnapshotInstallStaging>,
     next_snapshot_seq: u64,
     compaction_metrics: CompactionMetrics,
+    op_metrics: Arc<OperationalMetrics>,
     fatal_error: Option<String>,
 }
 
@@ -412,6 +449,7 @@ pub fn start_node(cfg: ServerConfig) -> Result<ServerHandle, String> {
             snapshot_staging: None,
             next_snapshot_seq: 1,
             compaction_metrics: CompactionMetrics::default(),
+            op_metrics: Arc::new(OperationalMetrics::default()),
             fatal_error: None,
         }),
         Condvar::new(),
@@ -463,8 +501,25 @@ pub fn start_node(cfg: ServerConfig) -> Result<ServerHandle, String> {
                     if guard.fatal_error.is_some() {
                         continue;
                     }
+                    let prev_role = guard.raft.role;
+                    let prev_term = guard.raft.current_term();
                     match guard.raft.try_tick(MonotonicClock.now_ms()) {
-                        Ok(actions) => process_actions(&mut guard, actions, cv),
+                        Ok(actions) => {
+                            let became_candidate = guard.raft.role
+                                == quorum_core::raft::Role::Candidate
+                                && (prev_role != quorum_core::raft::Role::Candidate
+                                    || guard.raft.current_term() > prev_term);
+                            let single_node_self_elected = guard.raft.cfg.peers.is_empty()
+                                && guard.raft.role == quorum_core::raft::Role::Leader
+                                && guard.raft.current_term() > prev_term;
+                            if became_candidate || single_node_self_elected {
+                                guard
+                                    .op_metrics
+                                    .raft_elections_total
+                                    .fetch_add(1, Ordering::Relaxed);
+                            }
+                            process_actions(&mut guard, actions, cv)
+                        }
                         Err(e) => {
                             guard.fatal_error = Some(format!("raft tick persistence failed: {e}"));
                             eprintln!("[node {}] FATAL tick error: {e}", guard.cfg.node_id);
@@ -475,6 +530,7 @@ pub fn start_node(cfg: ServerConfig) -> Result<ServerHandle, String> {
                 };
                 dispatch_outbound(&pool_c, outbound);
                 maybe_run_raft_compaction(&shared_c);
+                maybe_run_lsm_maintenance(&shared_c);
             }
         }));
     }
@@ -626,7 +682,23 @@ pub fn start_node(cfg: ServerConfig) -> Result<ServerHandle, String> {
                                                 "# TYPE quorum_wal_bytes gauge\n",
                                                 "quorum_wal_bytes {}\n",
                                                 "# TYPE quorum_sstable_count gauge\n",
-                                                "quorum_sstable_count {}\n"
+                                                "quorum_sstable_count {}\n",
+                                                "# TYPE quorum_lsm_compactions_total counter\n",
+                                                "quorum_lsm_compactions_total {}\n",
+                                                "# TYPE quorum_lsm_compaction_last_ms gauge\n",
+                                                "quorum_lsm_compaction_last_ms {}\n",
+                                                "# TYPE quorum_rpc_requests_total counter\n",
+                                                "quorum_rpc_requests_total {}\n",
+                                                "# TYPE quorum_rpc_errors_total counter\n",
+                                                "quorum_rpc_errors_total {}\n",
+                                                "# TYPE quorum_write_commits_total counter\n",
+                                                "quorum_write_commits_total {}\n",
+                                                "# TYPE quorum_write_commit_latency_sum_ms counter\n",
+                                                "quorum_write_commit_latency_sum_ms {}\n",
+                                                "# TYPE quorum_write_commit_latency_max_ms gauge\n",
+                                                "quorum_write_commit_latency_max_ms {}\n",
+                                                "# TYPE quorum_raft_elections_total counter\n",
+                                                "quorum_raft_elections_total {}\n"
                                             ),
                                             is_leader,
                                             g.raft.current_term(),
@@ -642,7 +714,15 @@ pub fn start_node(cfg: ServerConfig) -> Result<ServerHandle, String> {
                                             g.compaction_metrics.snapshots_installed_total,
                                             g.compaction_metrics.last_install_snapshot_ms,
                                             st.wal_bytes,
-                                            st.sstable_count
+                                            st.sstable_count,
+                                            g.op_metrics.lsm_compactions_total.load(Ordering::Relaxed),
+                                            g.op_metrics.last_lsm_compaction_ms.load(Ordering::Relaxed),
+                                            g.op_metrics.rpc_requests_total.load(Ordering::Relaxed),
+                                            g.op_metrics.rpc_errors_total.load(Ordering::Relaxed),
+                                            g.op_metrics.write_commits_total.load(Ordering::Relaxed),
+                                            g.op_metrics.write_commit_latency_sum_ms.load(Ordering::Relaxed),
+                                            g.op_metrics.write_commit_latency_max_ms.load(Ordering::Relaxed),
+                                            g.op_metrics.raft_elections_total.load(Ordering::Relaxed),
                                         );
                                         ("200 OK", body, "text/plain; version=0.0.4")
                                     }
@@ -1191,6 +1271,39 @@ fn maybe_run_raft_compaction(shared: &Arc<(Mutex<NodeShared>, Condvar)>) {
     }
 }
 
+fn maybe_run_lsm_maintenance(shared: &Arc<(Mutex<NodeShared>, Condvar)>) {
+    let (lock, _) = &**shared;
+    let g = lock.lock().expect("node lock");
+    if g.fatal_error.is_some() || g.compaction_metrics.compacting {
+        return;
+    }
+    let Ok(mut st) = g.txn.engine().stats() else {
+        return;
+    };
+    let wal_thresh = g.cfg.lsm_wal_flush_bytes;
+    if wal_thresh > 0 && st.wal_bytes >= wal_thresh {
+        if let Err(e) = g.txn.engine().flush() {
+            eprintln!("[node {}] lsm wal auto-flush failed: {e}", g.cfg.node_id);
+        } else if let Ok(updated) = g.txn.engine().stats() {
+            st = updated;
+        }
+    }
+    let sst_thresh = g.cfg.lsm_compaction_threshold_sstables;
+    if sst_thresh >= 2 && st.sstable_count >= sst_thresh {
+        let t_lsm = Instant::now();
+        if let Err(e) = g.txn.engine().compact() {
+            eprintln!("[node {}] lsm auto-compact failed: {e}", g.cfg.node_id);
+        } else {
+            g.op_metrics
+                .lsm_compactions_total
+                .fetch_add(1, Ordering::Relaxed);
+            g.op_metrics
+                .last_lsm_compaction_ms
+                .store(t_lsm.elapsed().as_millis() as u64, Ordering::Relaxed);
+        }
+    }
+}
+
 fn extract_http_bearer(req_str: &str) -> Option<String> {
     for line in req_str.lines().skip(1) {
         if line.trim().is_empty() {
@@ -1256,6 +1369,7 @@ fn handle_tcp_client(
         Some(Duration::from_secs(5)),
     );
     let peer_leaf = stream.verified_peer_leaf().cloned();
+    let op_metrics = { Arc::clone(&shared.0.lock().expect("node lock").op_metrics) };
 
     let mut idle_rounds = 0u32;
     while !stop.load(Ordering::Acquire) {
@@ -1274,6 +1388,7 @@ fn handle_tcp_client(
             Err(_) => break,
         };
 
+        let is_client_rpc = !matches!(req, WireRequest::Raft { .. });
         let resp = match req {
             WireRequest::Raft {
                 from_node,
@@ -1584,9 +1699,31 @@ fn handle_tcp_client(
             }
         };
 
+        if is_client_rpc {
+            op_metrics
+                .rpc_requests_total
+                .fetch_add(1, Ordering::Relaxed);
+            if response_has_error(&resp) {
+                op_metrics.rpc_errors_total.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         if write_frame(&mut stream, &resp).is_err() {
             break;
         }
+    }
+}
+
+fn response_has_error(resp: &WireResponse) -> bool {
+    match resp {
+        WireResponse::Simple { ok, .. }
+        | WireResponse::Get { ok, .. }
+        | WireResponse::Txn { ok, .. }
+        | WireResponse::Scan { ok, .. }
+        | WireResponse::SnapshotExport { ok, .. }
+        | WireResponse::SnapshotExportChunk { ok, .. }
+        | WireResponse::WhoAmI { ok, .. }
+        | WireResponse::Namespaces { ok, .. } => !ok,
+        WireResponse::ClusterStatus { .. } | WireResponse::Ack => false,
     }
 }
 
@@ -1822,6 +1959,7 @@ fn handle_batch_commit(
     auth_token: Option<String>,
     peer_leaf: Option<&rustls::pki_types::CertificateDer<'_>>,
 ) -> WireResponse {
+    let t_start = Instant::now();
     let (lock, cv) = &**shared;
     let req_id = req.request_id.clone();
     let (log_idx, proposed_term, outbound) = {
@@ -1939,12 +2077,18 @@ fn handle_batch_commit(
         {
             g.waiting_proposals.remove(&log_idx);
             return match outcome {
-                Ok(status) => WireResponse::Txn {
-                    ok: true,
-                    status: Some(status),
-                    leader_hint: g.raft.leader_hint,
-                    error: None,
-                },
+                Ok(status) => {
+                    if matches!(status, RequestStatus::Committed { .. }) {
+                        g.op_metrics
+                            .record_write_commit(t_start.elapsed().as_millis() as u64);
+                    }
+                    WireResponse::Txn {
+                        ok: true,
+                        status: Some(status),
+                        leader_hint: g.raft.leader_hint,
+                        error: None,
+                    }
+                }
                 Err(err) => WireResponse::Txn {
                     ok: false,
                     status: None,

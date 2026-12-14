@@ -41,6 +41,14 @@ export interface NodeMetrics {
   quorum_install_snapshot_last_ms?: number;
   quorum_wal_bytes?: number;
   quorum_sstable_count?: number;
+  quorum_lsm_compactions_total?: number;
+  quorum_lsm_compaction_last_ms?: number;
+  quorum_rpc_requests_total?: number;
+  quorum_rpc_errors_total?: number;
+  quorum_write_commits_total?: number;
+  quorum_write_commit_latency_sum_ms?: number;
+  quorum_write_commit_latency_max_ms?: number;
+  quorum_raft_elections_total?: number;
 }
 
 export interface ClusterNodeSnapshot {

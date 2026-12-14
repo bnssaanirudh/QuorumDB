@@ -99,6 +99,14 @@ export function MonitoringAlertsView({
               ["quorum_snapshots_installed_total", (n: (typeof nodes)[number]) => n.metrics?.quorum_snapshots_installed_total],
               ["quorum_wal_bytes", (n: (typeof nodes)[number]) => n.metrics?.quorum_wal_bytes],
               ["quorum_sstable_count", (n: (typeof nodes)[number]) => n.metrics?.quorum_sstable_count],
+              ["quorum_lsm_compactions_total", (n: (typeof nodes)[number]) => n.metrics?.quorum_lsm_compactions_total],
+              ["quorum_lsm_compaction_last_ms", (n: (typeof nodes)[number]) => n.metrics?.quorum_lsm_compaction_last_ms],
+              ["quorum_rpc_requests_total", (n: (typeof nodes)[number]) => n.metrics?.quorum_rpc_requests_total],
+              ["quorum_rpc_errors_total", (n: (typeof nodes)[number]) => n.metrics?.quorum_rpc_errors_total],
+              ["quorum_write_commits_total", (n: (typeof nodes)[number]) => n.metrics?.quorum_write_commits_total],
+              ["quorum_write_commit_latency_sum_ms", (n: (typeof nodes)[number]) => n.metrics?.quorum_write_commit_latency_sum_ms],
+              ["quorum_write_commit_latency_max_ms", (n: (typeof nodes)[number]) => n.metrics?.quorum_write_commit_latency_max_ms],
+              ["quorum_raft_elections_total", (n: (typeof nodes)[number]) => n.metrics?.quorum_raft_elections_total],
             ].map(([name, fn]) => (
               <tr key={name as string}>
                 <td className="py-2 pr-3 text-slate-400">{name as string}</td>

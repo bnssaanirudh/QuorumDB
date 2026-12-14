@@ -13,24 +13,24 @@
     {
       "step": "f04_membership",
       "command": "cargo test -p quorum-server --test f04_static_membership --locked",
-      "start_ts": "2026-12-14T06:14:22.713825+00:00",
-      "end_ts": "2026-12-14T06:14:27.321979+00:00",
-      "duration_sec": 4.608,
+      "start_ts": "2026-12-14T10:09:55.970178+00:00",
+      "end_ts": "2026-12-14T10:10:00.322226+00:00",
+      "duration_sec": 4.352,
       "exit_code": 0,
       "tests_passed": 2,
       "tests_failed": 0,
-      "output_tail": "   Compiling quorum-server v0.3.0 (/home/aniru/projects/QuorumDB/crates/quorum-server)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.82s\n     Running tests/f04_static_membership.rs (target/debug/build/quorum-server/6a627ee4dc517990/out/f04_static_membership-6a627ee4dc517990)\n\nrunning 2 tests\ntest static_membership_rejects_invalid_sizes_duplicates_and_incompatible_restarts ... ok\ntest five_node_cluster_tolerates_two_failures_and_rejects_minority ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.74s\n\n"
+      "output_tail": "   Compiling quorum-server v0.3.0 (/home/aniru/projects/QuorumDB/crates/quorum-server)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.57s\n     Running tests/f04_static_membership.rs (target/debug/build/quorum-server/6a627ee4dc517990/out/f04_static_membership-6a627ee4dc517990)\n\nrunning 2 tests\ntest static_membership_rejects_invalid_sizes_duplicates_and_incompatible_restarts ... ok\ntest five_node_cluster_tolerates_two_failures_and_rejects_minority ... ok\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.73s\n\n"
     },
     {
       "step": "sim_mutants",
       "command": "cargo test -p quorum-sim --locked",
-      "start_ts": "2026-12-14T06:14:40.524991+00:00",
-      "end_ts": "2026-12-14T06:14:40.731759+00:00",
-      "duration_sec": 0.207,
+      "start_ts": "2026-12-14T10:10:02.464482+00:00",
+      "end_ts": "2026-12-14T10:10:02.759446+00:00",
+      "duration_sec": 0.295,
       "exit_code": 0,
       "tests_passed": 4,
       "tests_failed": 0,
-      "output_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.03s\n     Running unittests src/lib.rs (target/debug/build/quorum-sim/386118a513f71392/out/quorum_sim-386118a513f71392)\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n     Running unittests src/main.rs (target/debug/build/quorum-sim/3d786846e1ec1469/out/quorum_sim-3d786846e1ec1469)\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n     Running tests/sim_determinism_and_mutants.rs (target/debug/build/quorum-sim/2cbc0a0573f3913c/out/sim_determinism_and_mutants-2cbc0a0573f3913c)\n\nrunning 4 tests\ntest figure8_targeted_scenario_detects_commit_from_prev_term_mutant_only ... ok\ntest independent_history_checker_validates_linearizable_and_rejects_anomalies ... ok\ntest semantic_explorer_detects_and_minimizes_seeded_mutant_deterministically ... ok\ntest unmutated_cluster_has_zero_violations_and_identical_trace_hashes ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s\n\n   Doc-tests quorum_sim\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n"
+      "output_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s\n     Running unittests src/lib.rs (target/debug/build/quorum-sim/386118a513f71392/out/quorum_sim-386118a513f71392)\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n     Running unittests src/main.rs (target/debug/build/quorum-sim/3d786846e1ec1469/out/quorum_sim-3d786846e1ec1469)\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n     Running tests/sim_determinism_and_mutants.rs (target/debug/build/quorum-sim/2cbc0a0573f3913c/out/sim_determinism_and_mutants-2cbc0a0573f3913c)\n\nrunning 4 tests\ntest independent_history_checker_validates_linearizable_and_rejects_anomalies ... ok\ntest figure8_targeted_scenario_detects_commit_from_prev_term_mutant_only ... ok\ntest semantic_explorer_detects_and_minimizes_seeded_mutant_deterministically ... ok\ntest unmutated_cluster_has_zero_violations_and_identical_trace_hashes ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s\n\n   Doc-tests quorum_sim\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n"
     }
   ],
   "limitations": [

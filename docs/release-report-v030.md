@@ -11,13 +11,13 @@ All Rust, Python SDK, Axum Gateway, and Studio verification steps are executed a
 |---|---|---|---|
 | **Formatting & Strict Clippy** | `cargo fmt --all -- --check` & `cargo clippy --workspace --all-targets --all-features -- -D warnings` | PASS (0 warnings) | `artifacts/release/v030_verification.json` |
 | **Segmented Raft Persistence & Migration** | `cargo test -p quorum-core --test m4_raft_persistence --locked` | PASS (10/10) | `artifacts/persistence/raft_persistence_v030.json` |
-| **Snapshots, Compaction & InstallSnapshot** | `cargo test -p quorum-server --test b06_snapshots_and_recovery --locked` | PASS (4/4, incl. `>= 4 MiB` `>16-chunk` live cluster catch-up) | `artifacts/snapshots/snapshot_and_export_v030.json` |
+| **Snapshots, Compaction & InstallSnapshot** | `cargo test -p quorum-server --test b06_snapshots_and_recovery --locked` | PASS (5/5, incl. `>= 4 MiB` `>16-chunk` live catch-up & LSM auto-compaction/Prometheus counters) | `artifacts/snapshots/snapshot_and_export_v030.json` |
 | **Disaster Recovery & Linearizable Export** | `cargo test -p quorum-server --test c03_d03_recovery_and_export --locked` | PASS (2/2) | `artifacts/snapshots/snapshot_and_export_v030.json` |
 | **Linearizability Checker & Fault Sim** | `cargo test -p quorum-server --test e03_linearizability_history --locked` & `cargo test -p quorum-sim --locked` | PASS (1/1 & 4/4) | `artifacts/correctness/linearizability_history_v030.json` |
 | **Static Membership (1, 3, 5)** | `cargo test -p quorum-server --test f04_static_membership --locked` | PASS (2/2) | `artifacts/consensus/consensus_and_membership_v030.json` |
 | **Rustls TLS/mTLS & RBAC** | `cargo test -p quorum-server --test g05_tls_and_rbac --locked` | PASS (1/1) | `artifacts/security/security_verification_v030.json` |
 | **Axum REST/SSE Gateway E2E** | `cargo test -p quorum-gateway --locked` | PASS (1/1) | `artifacts/security/security_verification_v030.json` |
-| **Full Workspace Suite** | `cargo test --workspace --all-features --locked` | PASS (53/53) | `artifacts/release/v030_verification.json` |
+| **Full Workspace Suite** | `cargo test --workspace --all-features --locked` | PASS (54/54) | `artifacts/release/v030_verification.json` |
 | **RustSec Dependency Audit** | `cargo audit --deny warnings` | PASS (0 warnings across 164 deps) | `artifacts/security/security_verification_v030.json` |
 | **Python SDK Unit + mTLS Failover** | `python3 -m unittest discover -s sdk/python/tests -v` & `python3 scripts/test_python_sdk_cluster.py` | PASS (4/4 & live E2E) | `artifacts/security/security_verification_v030.json` |
 | **TypeScript SDK (`@quorumdb/client`)** | `cd sdk/typescript && npm run typecheck && npm run build && npm test` | PASS (4/4 Vitest) | CI & local build |
@@ -35,7 +35,7 @@ All Rust, Python SDK, Axum Gateway, and Studio verification steps are executed a
 2. Added durable `s:applied_raft` markers atomic with WAL `Batch` application, policy-driven Raft log compaction (`--raft-compact-entries`, `--raft-compact-bytes`), `QSNP` v1 streaming snapshots, chunked `InstallSnapshot` catch-up, and `SnapshotTransferProgress` heartbeat throttling (`2,000 ms`) eliminating multi-chunk `InstallSnapshot` livelock under `100 ms` heartbeat ticks.
 3. Separated cluster-wide offline disaster recovery (`quorum restore-cluster`) from Raft replication and enforced quorum `ReadIndex` + `ImmutableSnapshotView` streaming on `SnapshotExportStream`.
 4. Generalized from fixed 3-node clusters to validated `{1, 3, 5}` static membership (`"QRMB"`) with DNS peer endpoint resolution (`id=host:port`).
-5. Implemented Rustls TLS/mTLS (`quorumdb-node-<id>` SAN verification), RBAC (`ReadOnly`, `ReadWrite`, `Admin`, `PeerRaft`), HTTP `/metrics` Bearer auth, Prometheus exposition headers, and Grafana dashboard JSON.
+5. Implemented Rustls TLS/mTLS (`quorumdb-node-<id>` SAN verification), RBAC (`ReadOnly`, `ReadWrite`, `Admin`, `PeerRaft`), HTTP `/metrics` Bearer auth, automatic LSM WAL flush + SSTable compaction (`--lsm-wal-flush-bytes`, `--lsm-compact-sstables`), operational Prometheus RPC/commit-latency/election/LSM counters, and Grafana dashboard JSON.
 6. Built the **QuorumDB Studio & Developer Platform**: `quorum-client` shared crate, Axum 0.8.9 REST/SSE API gateway (`quorum-gateway` with HttpOnly/SameSite-Strict cookies, 256-bit `X-CSRF-Token`, SSRF-guarded diagnostics, native non-SQL `/v1/command` engine, OpenAPI spec), React + TypeScript + React Flow Studio (`/studio/`), `quorum cluster` CLI, `@quorumdb/client` TypeScript SDK, packaged Python SDK, and `scripts/dev_edition.py`.
 
 ## 3. Verified Real-World & Baseline Results Summary
