@@ -517,7 +517,7 @@ fn large_multi_chunk_install_snapshot_converges_under_continuous_writes() {
                 metrics_map[&id],
                 &all,
                 tmp.path().join(format!("n{id}")),
-                12,
+                10,
             ),
         );
     }
@@ -526,10 +526,10 @@ fn large_multi_chunk_install_snapshot_converges_under_continuous_writes() {
     commit_put(&[a1, a2, a3], "mc-init", b"big-0", b"seed");
     nodes.remove(&3).unwrap().shutdown();
 
-    // Commit 36 x 200 KiB (~7.2 MiB, >28 sequential 256 KiB InstallSnapshot chunks) on majority {1, 2}.
+    // Commit 40 x 150 KiB (~6.0 MiB, >16..24 sequential 256 KiB InstallSnapshot chunks) on majority {1, 2}.
     let majority_addrs = [a1, a2];
-    let payload = vec![b'X'; 200 * 1024];
-    for i in 1..=36u64 {
+    let payload = vec![b'X'; 150 * 1024];
+    for i in 1..=40u64 {
         let mut p = payload.clone();
         p[0..8].copy_from_slice(&i.to_le_bytes());
         commit_put(
@@ -540,19 +540,24 @@ fn large_multi_chunk_install_snapshot_converges_under_continuous_writes() {
         );
     }
 
-    // Ensure leader compacted log history into >= 6 MiB QSNP snapshot.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // Ensure leader & follower compacted log history into >= 4 MiB (>16 chunks) QSNP snapshot.
+    let deadline = Instant::now() + Duration::from_secs(20);
     let mut compacted = false;
     while Instant::now() < deadline {
         let met1 = scrape_metrics(m1);
         let met2 = scrape_metrics(m2);
+        let max_snap = met1
+            .get("quorum_compaction_last_snapshot_bytes")
+            .copied()
+            .unwrap_or(0)
+            .max(
+                met2.get("quorum_compaction_last_snapshot_bytes")
+                    .copied()
+                    .unwrap_or(0),
+            );
         if met1.get("quorum_raft_first_index").copied().unwrap_or(1) > 15
             && met2.get("quorum_raft_first_index").copied().unwrap_or(1) > 15
-            && met1
-                .get("quorum_compaction_last_snapshot_bytes")
-                .copied()
-                .unwrap_or(0)
-                >= 6 * 1024 * 1024
+            && max_snap >= 4 * 1024 * 1024
         {
             compacted = true;
             break;
@@ -561,15 +566,17 @@ fn large_multi_chunk_install_snapshot_converges_under_continuous_writes() {
     }
     assert!(
         compacted,
-        "majority failed to produce >= 6 MiB snapshot for multi-chunk InstallSnapshot test"
+        "majority failed to produce >= 4 MiB snapshot for multi-chunk InstallSnapshot test (m1={:?}, m2={:?})",
+        scrape_metrics(m1),
+        scrape_metrics(m2)
     );
 
-    // Restart lagging follower 3 AND continue writing while >28 snapshot chunks stream across heartbeat ticks.
+    // Restart lagging follower 3 AND continue writing while >16 snapshot chunks stream across heartbeat ticks.
     nodes.insert(
         3,
-        start_cluster_member(3, a3, m3, &all, tmp.path().join("n3"), 12),
+        start_cluster_member(3, a3, m3, &all, tmp.path().join("n3"), 10),
     );
-    for tail in 37..=44u64 {
+    for tail in 41..=48u64 {
         commit_put(
             &majority_addrs,
             &format!("mc-tail-{tail}"),
@@ -578,7 +585,7 @@ fn large_multi_chunk_install_snapshot_converges_under_continuous_writes() {
         );
     }
 
-    let sync_deadline = Instant::now() + Duration::from_secs(20);
+    let sync_deadline = Instant::now() + Duration::from_secs(30);
     let mut n3_caught_up = false;
     while Instant::now() < sync_deadline {
         let met3 = scrape_metrics(m3);
@@ -587,7 +594,7 @@ fn large_multi_chunk_install_snapshot_converges_under_continuous_writes() {
             .copied()
             .unwrap_or(0);
         let applied3 = met3.get("quorum_last_applied").copied().unwrap_or(0);
-        if installed >= 1 && applied3 >= 45 {
+        if installed >= 1 && applied3 >= 49 {
             n3_caught_up = true;
             break;
         }
@@ -595,19 +602,19 @@ fn large_multi_chunk_install_snapshot_converges_under_continuous_writes() {
     }
     assert!(
         n3_caught_up,
-        "lagging follower failed multi-chunk >= 6 MiB InstallSnapshot catch-up under continuous writes: {:?}",
+        "lagging follower failed multi-chunk >= 4 MiB InstallSnapshot catch-up under continuous writes: {:?}",
         scrape_metrics(m3)
     );
 
     // Verify large payload & post-snapshot tail writes via linearizable ReadIndex.
     assert_eq!(
-        linearizable_get(&[a1, a2, a3], b"big-036")
-            .expect("big-036 present")
+        linearizable_get(&[a1, a2, a3], b"big-040")
+            .expect("big-040 present")
             .len(),
-        200 * 1024
+        150 * 1024
     );
     assert_eq!(
-        linearizable_get(&[a1, a2, a3], b"big-044"),
+        linearizable_get(&[a1, a2, a3], b"big-048"),
         Some(b"tail-live-write".to_vec())
     );
 

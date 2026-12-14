@@ -13,24 +13,24 @@
     {
       "step": "e03_linearizability",
       "command": "cargo test -p quorum-server --test e03_linearizability_history --locked",
-      "start_ts": "2026-12-14T06:05:09.311857+00:00",
-      "end_ts": "2026-12-14T06:05:10.787210+00:00",
-      "duration_sec": 1.475,
+      "start_ts": "2026-12-14T06:14:21.298678+00:00",
+      "end_ts": "2026-12-14T06:14:22.713714+00:00",
+      "duration_sec": 1.415,
       "exit_code": 0,
       "tests_passed": 1,
       "tests_failed": 0,
-      "output_tail": "   Compiling quorum-server v0.3.0 (/home/aniru/projects/QuorumDB/crates/quorum-server)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.68s\n     Running tests/e03_linearizability_history.rs (target/debug/build/quorum-server/5cb9b583c8b7daee/out/e03_linearizability_history-5cb9b583c8b7daee)\n\nrunning 1 test\ntest live_concurrent_workload_across_failover_is_linearizable_by_independent_checker ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.76s\n\n"
+      "output_tail": "   Compiling quorum-server v0.3.0 (/home/aniru/projects/QuorumDB/crates/quorum-server)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.61s\n     Running tests/e03_linearizability_history.rs (target/debug/build/quorum-server/5cb9b583c8b7daee/out/e03_linearizability_history-5cb9b583c8b7daee)\n\nrunning 1 test\ntest live_concurrent_workload_across_failover_is_linearizable_by_independent_checker ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.76s\n\n"
     },
     {
       "step": "sim_mutants",
       "command": "cargo test -p quorum-sim --locked",
-      "start_ts": "2026-12-14T06:05:17.179565+00:00",
-      "end_ts": "2026-12-14T06:05:17.493110+00:00",
-      "duration_sec": 0.314,
+      "start_ts": "2026-12-14T06:14:40.524991+00:00",
+      "end_ts": "2026-12-14T06:14:40.731759+00:00",
+      "duration_sec": 0.207,
       "exit_code": 0,
       "tests_passed": 4,
       "tests_failed": 0,
-      "output_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s\n     Running unittests src/lib.rs (target/debug/build/quorum-sim/386118a513f71392/out/quorum_sim-386118a513f71392)\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n     Running unittests src/main.rs (target/debug/build/quorum-sim/3d786846e1ec1469/out/quorum_sim-3d786846e1ec1469)\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n     Running tests/sim_determinism_and_mutants.rs (target/debug/build/quorum-sim/2cbc0a0573f3913c/out/sim_determinism_and_mutants-2cbc0a0573f3913c)\n\nrunning 4 tests\ntest independent_history_checker_validates_linearizable_and_rejects_anomalies ... ok\ntest figure8_targeted_scenario_detects_commit_from_prev_term_mutant_only ... ok\ntest unmutated_cluster_has_zero_violations_and_identical_trace_hashes ... ok\ntest semantic_explorer_detects_and_minimizes_seeded_mutant_deterministically ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s\n\n   Doc-tests quorum_sim\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n"
+      "output_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.03s\n     Running unittests src/lib.rs (target/debug/build/quorum-sim/386118a513f71392/out/quorum_sim-386118a513f71392)\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n     Running unittests src/main.rs (target/debug/build/quorum-sim/3d786846e1ec1469/out/quorum_sim-3d786846e1ec1469)\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n     Running tests/sim_determinism_and_mutants.rs (target/debug/build/quorum-sim/2cbc0a0573f3913c/out/sim_determinism_and_mutants-2cbc0a0573f3913c)\n\nrunning 4 tests\ntest figure8_targeted_scenario_detects_commit_from_prev_term_mutant_only ... ok\ntest independent_history_checker_validates_linearizable_and_rejects_anomalies ... ok\ntest semantic_explorer_detects_and_minimizes_seeded_mutant_deterministically ... ok\ntest unmutated_cluster_has_zero_violations_and_identical_trace_hashes ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s\n\n   Doc-tests quorum_sim\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n"
     }
   ],
   "limitations": [

@@ -12,13 +12,13 @@
   "result": {
     "step": "m4_raft_persistence",
     "command": "cargo test -p quorum-core --test m4_raft_persistence --locked -- --nocapture",
-    "start_ts": "2026-12-14T06:04:37.322342+00:00",
-    "end_ts": "2026-12-14T06:04:38.801214+00:00",
-    "duration_sec": 1.479,
+    "start_ts": "2026-12-14T06:13:45.837411+00:00",
+    "end_ts": "2026-12-14T06:13:47.302016+00:00",
+    "duration_sec": 1.465,
     "exit_code": 0,
     "tests_passed": 10,
     "tests_failed": 0,
-    "output_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s\n     Running tests/m4_raft_persistence.rs (target/debug/build/quorum-core/5c3759bdc1a0141e/out/m4_raft_persistence-5c3759bdc1a0141e)\n\nrunning 10 tests\nproptest: FileFailurePersistence::SourceParallel set, but failed to find lib.rs or main.rs\ntest duplicate_vote_prevented_and_vote_persists_across_restart ... ok\ntest v020_qrft_migration_preserves_state_is_restartable_and_rejects_corruption ... ok\ntest torn_tail_truncates_safely_while_interior_corruption_fails_closed ... ok\ntest conflict_truncation_both_mid_segment_and_boundary_preserves_prefix ... ok\ntest empty_single_and_multi_segment_persistence_and_reopen ... ok\ntest failpoints_and_partial_metadata_updates_recover_cleanly_after_repeated_crashes ... ok\ntest real_subprocess_sigkill_preserves_raft_continuity_and_prevents_split_vote ... ok\ntest prop_seeded_ops_match_vec_oracle_across_reopens ... ok\ntest large_log_exceeding_64_mib_remains_recoverable_and_bounded_in_memory ... ok\nWRITE_AMP_MEASURE count=300 logical_B=76800 old_written_B=47801937 old_amp=622.42x old_ms=1326.6 new_written_B=86400 new_amp=1.125x new_ms=1.0\ntest write_amplification_measurement_before_and_after_segmented_store ... ok\n\ntest result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.33s\n\n"
+    "output_tail": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.07s\n     Running tests/m4_raft_persistence.rs (target/debug/build/quorum-core/5c3759bdc1a0141e/out/m4_raft_persistence-5c3759bdc1a0141e)\n\nrunning 10 tests\nproptest: FileFailurePersistence::SourceParallel set, but failed to find lib.rs or main.rs\ntest duplicate_vote_prevented_and_vote_persists_across_restart ... ok\ntest v020_qrft_migration_preserves_state_is_restartable_and_rejects_corruption ... ok\ntest empty_single_and_multi_segment_persistence_and_reopen ... ok\ntest torn_tail_truncates_safely_while_interior_corruption_fails_closed ... ok\ntest conflict_truncation_both_mid_segment_and_boundary_preserves_prefix ... ok\ntest failpoints_and_partial_metadata_updates_recover_cleanly_after_repeated_crashes ... ok\ntest prop_seeded_ops_match_vec_oracle_across_reopens ... ok\ntest real_subprocess_sigkill_preserves_raft_continuity_and_prevents_split_vote ... ok\ntest large_log_exceeding_64_mib_remains_recoverable_and_bounded_in_memory ... ok\nWRITE_AMP_MEASURE count=300 logical_B=76800 old_written_B=47801937 old_amp=622.42x old_ms=1351.3 new_written_B=86400 new_amp=1.125x new_ms=1.1\ntest write_amplification_measurement_before_and_after_segmented_store ... ok\n\ntest result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.35s\n\n"
   },
   "limitations": [
     "Measured on single-host Linux ext4 filesystem."
